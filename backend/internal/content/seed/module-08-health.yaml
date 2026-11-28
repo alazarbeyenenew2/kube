@@ -1,0 +1,14 @@
+id: m8-health
+title: Health checks and autoscaling
+goal: Keep applications healthy and responsive under changing load.
+summary: Liveness, readiness and startup probes, plus Horizontal Pod Autoscaling.
+coming_soon: true
+planned:
+  - "Liveness probes"
+  - "Readiness probes"
+  - "Startup probes"
+  - "Horizontal Pod Autoscaler"
+  - "Metrics and scaling behaviour"
+  - "Challenge: add probes and autoscaling to an API"
+lessons: []
+challenges: []

@@ -1,0 +1,14 @@
+id: m9-ingress
+title: Ingress and external access
+goal: Route external HTTP traffic to services.
+summary: Ingress controllers, host and path routing, and TLS.
+coming_soon: true
+planned:
+  - "Ingress concept"
+  - "Ingress controllers"
+  - "Host-based routing"
+  - "Path-based routing"
+  - "TLS basics"
+  - "Challenge: route /api and / to two services"
+lessons: []
+challenges: []

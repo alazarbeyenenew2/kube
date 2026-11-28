@@ -1,0 +1,332 @@
+id: m5-config
+title: Configuration and Secrets
+goal: Separate application configuration from container images.
+summary: Environment variables, ConfigMaps, Secrets, mounting configuration as files and the limits of Secret security.
+coming_soon: false
+planned: []
+lessons:
+  - id: configmaps
+    title: Environment variables and ConfigMaps
+    est_minutes: 15
+    body:
+      summary: Keep settings out of images and inject them into Pods from ConfigMaps.
+      objectives:
+        - Explain why configuration should not be baked into images
+        - Create a ConfigMap from literal values
+        - Inject a ConfigMap into a Deployment as environment variables
+      lab_template: empty
+      sections:
+        - type: markdown
+          title: One image, many environments
+          content: |
+            The same image should run in development, staging and production. What changes is
+            **configuration**: database hosts, feature flags, log levels.
+
+            A **ConfigMap** stores non-secret configuration as key/value pairs. Pods consume it as
+            **environment variables** or as **files** in a mounted volume. Change the ConfigMap, restart the Pods,
+            and the same image behaves differently — no rebuild needed.
+        - type: widget
+          widget: config-injection
+        - type: terminal_exercise
+          id: create-cm
+          title: "Practice: create a ConfigMap"
+          instructions: |
+            Create a ConfigMap named `app-settings` with `COLOR=blue` and `LOG_LEVEL=debug`, then inspect it.
+          commands:
+            - kubectl create configmap app-settings --from-literal=COLOR=blue --from-literal=LOG_LEVEL=debug
+            - kubectl get configmaps
+            - kubectl describe configmap app-settings
+          checks:
+            - type: configmap_key
+              name: app-settings
+              key: COLOR
+              value: blue
+        - type: terminal_exercise
+          id: use-cm
+          title: "Practice: use it in a Deployment"
+          instructions: |
+            Create a Deployment `colors` running `nginx`, load every key of `app-settings` into it as environment
+            variables, and check the variables from inside a Pod.
+          commands:
+            - kubectl create deployment colors --image=nginx
+            - kubectl set env deployment/colors --from=configmap/app-settings
+            - kubectl get pods
+            - kubectl exec <a-colors-pod> -- env
+          checks:
+            - type: deployment_env_configmap
+              name: colors
+              configmap: app-settings
+            - type: deployment_env_value
+              name: colors
+              key: COLOR
+              value: blue
+        - type: code
+          language: yaml
+          title: The same thing in a manifest
+          content: |
+            apiVersion: apps/v1
+            kind: Deployment
+            metadata:
+              name: colors
+            spec:
+              replicas: 1
+              selector:
+                matchLabels:
+                  app: colors
+              template:
+                metadata:
+                  labels:
+                    app: colors
+                spec:
+                  containers:
+                    - name: nginx
+                      image: nginx
+                      envFrom:
+                        - configMapRef:
+                            name: app-settings
+                      env:
+                        - name: LOG_LEVEL
+                          valueFrom:
+                            configMapKeyRef:
+                              name: app-settings
+                              key: LOG_LEVEL
+        - type: callout
+          variant: info
+          title: Changes are not live
+          content: |
+            Environment variables are read when a container starts. After changing a ConfigMap, run
+            `kubectl rollout restart deployment/<name>` to pick up new values. (Mounted files do update in place
+            after a short delay on a real cluster.)
+      knowledge_check:
+        - id: q-cm
+          kind: single
+          prompt: What belongs in a ConfigMap?
+          options: ["A database password", "The application's log level", "The container image", "The node name"]
+          answer: [1]
+          explanation: ConfigMaps hold non-secret settings. Passwords belong in Secrets.
+        - id: q-restart
+          kind: single
+          prompt: You changed a ConfigMap used via `envFrom`. Do running Pods see the new values?
+          options:
+            - Yes, immediately
+            - No — the variables are read at container start; restart the Pods
+          answer: [1]
+
+  - id: secrets
+    title: Secrets and their limits
+    est_minutes: 15
+    body:
+      summary: Store sensitive values in Secrets, reference them from Pods, and understand what Secrets do and don't protect.
+      objectives:
+        - Create a generic Secret
+        - Reference a Secret from a Deployment
+        - Explain why base64 is not encryption
+      lab_template: empty
+      sections:
+        - type: markdown
+          title: Secrets look like ConfigMaps — on purpose
+          content: |
+            A **Secret** is a key/value object for sensitive data: passwords, API tokens, TLS keys. Pods consume
+            it the same ways as a ConfigMap — environment variables or mounted files.
+
+            The differences are about handling: Secrets can be restricted separately with RBAC, are not printed
+            by `kubectl describe`, can be encrypted at rest in etcd, and are only sent to nodes that run a Pod
+            that needs them.
+        - type: terminal_exercise
+          id: create-secret
+          title: "Practice: create a Secret"
+          instructions: |
+            Create a generic Secret named `db-creds` with a key `password`. Then compare what `describe` and
+            `get -o yaml` show.
+          commands:
+            - kubectl create secret generic db-creds --from-literal=password=s3cr3t-value
+            - kubectl describe secret db-creds
+            - kubectl get secret db-creds -o yaml
+          checks:
+            - type: secret_key
+              name: db-creds
+              key: password
+        - type: callout
+          variant: warning
+          title: base64 is not encryption
+          content: |
+            The values in `kubectl get secret -o yaml` are only **base64-encoded**. Anyone who can read the Secret
+            object can decode it in one command. Protect Secrets with RBAC, enable encryption at rest, and keep
+            them out of Git (use a tool like Sealed Secrets or an external secret manager).
+        - type: markdown
+          title: Mounting configuration as files
+          content: |
+            Some applications read configuration files instead of environment variables. Mount a ConfigMap or
+            Secret as a **volume** and each key becomes a file:
+        - type: code
+          language: yaml
+          title: Secret mounted as files
+          content: |
+            apiVersion: v1
+            kind: Pod
+            metadata:
+              name: reader
+            spec:
+              containers:
+                - name: app
+                  image: nginx
+                  volumeMounts:
+                    - name: creds
+                      mountPath: /etc/creds
+                      readOnly: true
+              volumes:
+                - name: creds
+                  secret:
+                    secretName: db-creds
+        - type: terminal_exercise
+          id: mount-secret
+          title: "Practice: mount the Secret"
+          optional: true
+          instructions: |
+            Apply the manifest above as `reader.yaml` from the YAML tab, then list the mounted directory.
+          commands:
+            - kubectl apply -f reader.yaml
+            - kubectl exec reader -- ls /etc/creds
+          checks:
+            - type: pod_running
+              name: reader
+      knowledge_check:
+        - id: q-b64
+          kind: single
+          prompt: How are Secret values stored in the object you get from `kubectl get secret -o yaml`?
+          options: ["Encrypted with the cluster key", "base64-encoded — readable by anyone with access", "Hashed and unrecoverable"]
+          answer: [1]
+        - id: q-protect
+          kind: multi
+          prompt: Which measures actually protect Secrets? (select all that apply)
+          options:
+            - Restricting who can read Secrets with RBAC
+            - Encrypting Secrets at rest in etcd
+            - base64-encoding the values twice
+            - Keeping Secret manifests out of Git
+          answer: [0, 1, 3]
+
+  - id: config-troubleshooting
+    title: Troubleshooting configuration
+    est_minutes: 10
+    body:
+      summary: Missing ConfigMaps, missing keys and apps that crash because a variable is not set.
+      objectives:
+        - Recognise CreateContainerConfigError
+        - Create a missing ConfigMap so a Deployment can start
+      lab_template: missing-config
+      sections:
+        - type: markdown
+          title: Two failure modes
+          content: |
+            - **The reference is broken** — a Pod points to a ConfigMap, Secret or key that doesn't exist.
+              Kubernetes refuses to start the container: status `CreateContainerConfigError`, with the missing
+              name in the events.
+            - **The value is missing** — the container starts, but the application exits because a required
+              variable isn't set: `CrashLoopBackOff`, with the reason in `kubectl logs`.
+        - type: terminal_exercise
+          id: fix-missing-cm
+          title: "Practice: create the missing ConfigMap"
+          instructions: |
+            The `api` Deployment can't start. Find which ConfigMap and key it needs (the events will tell you),
+            create it with the value `production`, and watch the Pods recover.
+          commands:
+            - kubectl get pods
+            - kubectl describe pod <an-api-pod>
+            - kubectl create configmap <name> --from-literal=<KEY>=production
+            - kubectl get pods
+          checks:
+            - type: deployment_healthy
+              name: api
+      knowledge_check:
+        - id: q-ccce
+          kind: single
+          prompt: "A Pod shows `CreateContainerConfigError`. What's the likely cause?"
+          options:
+            - The image doesn't exist
+            - It references a ConfigMap, Secret or key that doesn't exist
+            - The node is out of memory
+          answer: [1]
+
+challenges:
+  - id: configure-shop-api
+    title: Configure the shop API
+    definition:
+      kind: lab
+      summary: Wire a ConfigMap and a Secret into a Deployment without exposing the secret value.
+      description: |
+        The `kubelab/hello-api:1.0` image needs two settings: **`APP_MODE`** (not secret) and **`API_KEY`**
+        (secret). Without `APP_MODE` it refuses to start.
+
+        **Task:**
+
+        1. Create a ConfigMap named **`app-config`** with the key **`APP_MODE`** (any value, e.g. `production`).
+        2. Create a Secret named **`api-secrets`** with the key **`API_KEY`**.
+        3. Create a Deployment named **`shop-api`** from `kubelab/hello-api:1.0` that loads **both** as
+           environment variables.
+        4. Make sure every `shop-api` Pod is Running and Ready.
+
+        Verify the configuration with `kubectl describe` — don't print the secret value in the terminal.
+      lab_template: empty
+      max_commands: 8
+      passing_score: 70
+      requirements:
+        - type: configmap_key
+          name: app-config
+          key: APP_MODE
+        - type: secret_key
+          name: api-secrets
+          key: API_KEY
+        - type: deployment_env_configmap
+          name: shop-api
+          configmap: app-config
+        - type: deployment_env_secret
+          name: shop-api
+          secret: api-secrets
+        - type: deployment_healthy
+          name: shop-api
+      hints:
+        - Create the ConfigMap and the Secret first, then the Deployment, then connect them.
+        - "`kubectl create configmap` and `kubectl create secret generic` both accept `--from-literal=KEY=value`."
+        - "`kubectl set env deployment/shop-api --from=configmap/...` loads every key of a ConfigMap; `--from=secret/...` does the same for a Secret."
+      solution_notes: |
+        ```
+        kubectl create configmap app-config --from-literal=APP_MODE=production
+        kubectl create secret generic api-secrets --from-literal=API_KEY=abc123
+        kubectl create deployment shop-api --image=kubelab/hello-api:1.0
+        kubectl set env deployment/shop-api --from=configmap/app-config
+        kubectl set env deployment/shop-api --from=secret/api-secrets
+        ```
+
+  - id: fix-database
+    title: "Troubleshoot: the database keeps crashing"
+    definition:
+      kind: lab
+      summary: A PostgreSQL Deployment is in CrashLoopBackOff. Fix it the secure way.
+      description: |
+        The `db` Deployment never stays up. Investigate with `kubectl get pods`, `kubectl describe` and
+        `kubectl logs`.
+
+        **Task:** fix it **without putting the password in the Deployment in plain text**: store it in a Secret
+        named **`db-secret`** under the key the image expects, load that Secret into `db`, and make sure every
+        `db` Pod is Running and Ready.
+      lab_template: crashloop-db
+      passing_score: 70
+      requirements:
+        - type: secret_exists
+          name: db-secret
+        - type: deployment_env_secret
+          name: db
+          secret: db-secret
+        - type: deployment_healthy
+          name: db
+      hints:
+        - The container starts and then exits — the application's own logs say why.
+        - The logs mention a required environment variable. Its value is sensitive, so it belongs in a Secret.
+        - "Create `db-secret` with `--from-literal=<VARIABLE>=...` and load it with `kubectl set env deployment/db --from=secret/db-secret`."
+      solution_notes: |
+        The postgres image requires `POSTGRES_PASSWORD`.
+        ```
+        kubectl create secret generic db-secret --from-literal=POSTGRES_PASSWORD=change-me
+        kubectl set env deployment/db --from=secret/db-secret
+        ```

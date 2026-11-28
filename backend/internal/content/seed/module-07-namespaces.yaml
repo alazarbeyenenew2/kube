@@ -1,0 +1,14 @@
+id: m7-namespaces
+title: Namespaces and resource management
+goal: Organise workloads and control resource usage.
+summary: Namespaces, requests and limits, ResourceQuotas and LimitRanges.
+coming_soon: true
+planned:
+  - "Namespaces"
+  - "Resource requests"
+  - "Resource limits"
+  - "ResourceQuota"
+  - "LimitRange"
+  - "Challenge: create a team namespace with quota and resource-limited workloads"
+lessons: []
+challenges: []

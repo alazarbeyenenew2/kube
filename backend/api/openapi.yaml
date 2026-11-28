@@ -1,0 +1,1517 @@
+openapi: 3.0.3
+info:
+  title: KubeLab API
+  version: 1.0.0
+  description: KubeLab REST API. Every route registered in internal/api/server.go is listed here; keep them in sync when adding routes. Request/response
+    shapes are mirrored in frontend/src/types/api.ts.
+servers:
+- url: http://localhost:8080
+paths:
+  /api/v1/health:
+    get:
+      operationId: health
+      summary: Health check (database connectivity)
+      tags:
+      - health
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/auth/register:
+    post:
+      operationId: register
+      summary: Register a learner account and start a session
+      tags:
+      - auth
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                password:
+                  type: string
+                display_name:
+                  type: string
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      summary: Sign in (sets an HttpOnly session cookie)
+      tags:
+      - auth
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                password:
+                  type: string
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      summary: Sign out
+      tags:
+      - auth
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/me:
+    get:
+      operationId: me
+      summary: Current user
+      tags:
+      - me
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+    patch:
+      operationId: updateMe
+      summary: Update display name
+      tags:
+      - me
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name:
+                  type: string
+  /api/v1/me/progress:
+    get:
+      operationId: myProgress
+      summary: 'Dashboard summary: completion, next item, success rate, recent attempts'
+      tags:
+      - me
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+  /api/v1/me/roadmap:
+    get:
+      operationId: myRoadmap
+      summary: Roadmap with module/lesson/challenge states and unlock hints
+      tags:
+      - me
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+  /api/v1/me/attempts:
+    get:
+      operationId: myAttempts
+      summary: All of my challenge attempts
+      tags:
+      - me
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+  /api/v1/courses:
+    get:
+      operationId: listCourses
+      summary: Published courses
+      tags:
+      - courses
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+  /api/v1/courses/{courseID}:
+    get:
+      operationId: getCourse
+      summary: Course roadmap
+      tags:
+      - courses
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: courseID
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/v1/modules/{moduleID}:
+    get:
+      operationId: getModule
+      summary: One module with item states
+      tags:
+      - modules
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: moduleID
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/v1/lessons/{lessonID}:
+    get:
+      operationId: getLesson
+      summary: Lesson content (knowledge-check answers stripped); 403 code=locked if not unlocked
+      tags:
+      - lessons
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: lessonID
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/v1/lessons/{lessonID}/heartbeat:
+    post:
+      operationId: lessonHeartbeat
+      summary: Report approximate time spent (max 60s per call)
+      tags:
+      - lessons
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: lessonID
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                seconds:
+                  type: integer
+  /api/v1/lessons/{lessonID}/check:
+    post:
+      operationId: lessonKnowledgeCheck
+      summary: Grade the lesson knowledge check
+      tags:
+      - lessons
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: lessonID
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                answers:
+                  type: object
+  /api/v1/lessons/{lessonID}/exercises/check:
+    post:
+      operationId: lessonExercisesCheck
+      summary: Evaluate guided exercises against the lesson lab state
+      tags:
+      - lessons
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: lessonID
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/lessons/{lessonID}/complete:
+    post:
+      operationId: completeLesson
+      summary: Complete a lesson (requires exercises + knowledge check); 409 code=incomplete otherwise
+      tags:
+      - lessons
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: lessonID
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/challenges/{challengeID}:
+    get:
+      operationId: getChallenge
+      summary: Challenge task, acceptance criteria, revealed hints, attempts, solution notes when unlocked
+      tags:
+      - challenges
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: challengeID
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/v1/challenges/{challengeID}/start:
+    post:
+      operationId: startChallenge
+      summary: Record start and create/resume the challenge lab
+      tags:
+      - challenges
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: challengeID
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/challenges/{challengeID}/hint:
+    post:
+      operationId: revealHint
+      summary: Reveal the next progressive hint
+      tags:
+      - challenges
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: challengeID
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/challenges/{challengeID}/submit:
+    post:
+      operationId: submitChallenge
+      summary: Validate against lab state (or grade quiz answers), score and save the attempt
+      tags:
+      - challenges
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: challengeID
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                answers:
+                  type: object
+  /api/v1/challenges/{challengeID}/attempts:
+    get:
+      operationId: challengeAttempts
+      summary: Attempt history for a challenge
+      tags:
+      - challenges
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: challengeID
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/v1/labs:
+    post:
+      operationId: createLab
+      summary: Create or resume the lab for a context (sandbox | lesson:<id> | challenge:<id>)
+      tags:
+      - labs
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                context:
+                  type: string
+  /api/v1/labs/{labID}:
+    get:
+      operationId: getLab
+      summary: Lab with cluster view and files
+      tags:
+      - labs
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: labID
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/v1/labs/{labID}/commands:
+    post:
+      operationId: labCommand
+      summary: Run one terminal line against the simulated cluster (never a host shell)
+      tags:
+      - labs
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: labID
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                command:
+                  type: string
+  /api/v1/labs/{labID}/apply:
+    post:
+      operationId: labApply
+      summary: Save a YAML file and kubectl apply it (optionally dry run)
+      tags:
+      - labs
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: labID
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                filename:
+                  type: string
+                content:
+                  type: string
+                dry_run:
+                  type: boolean
+  /api/v1/labs/{labID}/files:
+    put:
+      operationId: labSaveFile
+      summary: Save a file in the lab virtual filesystem
+      tags:
+      - labs
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: labID
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                filename:
+                  type: string
+                content:
+                  type: string
+  /api/v1/labs/{labID}/files/{name}:
+    delete:
+      operationId: labDeleteFile
+      summary: Delete a lab file
+      tags:
+      - labs
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: labID
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/labs/{labID}/validate:
+    post:
+      operationId: labValidate
+      summary: Validate YAML without changing state
+      tags:
+      - labs
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: labID
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content:
+                  type: string
+  /api/v1/labs/{labID}/reset:
+    post:
+      operationId: labReset
+      summary: Reset the lab to its template (keeps progress and hints)
+      tags:
+      - labs
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: labID
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/labs/{labID}/resources:
+    get:
+      operationId: labResources
+      summary: Cluster explorer view
+      tags:
+      - labs
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: labID
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/v1/labs/{labID}/events:
+    get:
+      operationId: labEvents
+      summary: Cluster events
+      tags:
+      - labs
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: labID
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/v1/labs/{labID}/history:
+    get:
+      operationId: labHistory
+      summary: Recent command history (retention 200)
+      tags:
+      - labs
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      parameters:
+      - name: labID
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/v1/admin/content:
+    get:
+      operationId: adminContent
+      summary: Full content tree including drafts
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+  /api/v1/admin/meta:
+    get:
+      operationId: adminMeta
+      summary: Requirement types, lab templates, section types, widgets, known images
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+  /api/v1/admin/validate:
+    post:
+      operationId: adminValidate
+      summary: Validate a lesson body or challenge definition
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind:
+                  type: string
+                body:
+                  type: object
+  /api/v1/admin/courses:
+    post:
+      operationId: adminCreateCourse
+      summary: Create course (draft)
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/admin/courses/{id}:
+    patch:
+      operationId: adminUpdateCourse
+      summary: Update course
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/admin/modules:
+    post:
+      operationId: adminCreateModule
+      summary: Create module (draft)
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/admin/modules/{id}:
+    patch:
+      operationId: adminUpdateModule
+      summary: Update module
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/admin/lessons:
+    post:
+      operationId: adminCreateLesson
+      summary: Create lesson (draft, validated)
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/admin/lessons/{id}:
+    patch:
+      operationId: adminUpdateLesson
+      summary: Update lesson (validated)
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/admin/challenges:
+    post:
+      operationId: adminCreateChallenge
+      summary: Create challenge (draft, validated)
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/admin/challenges/{id}:
+    patch:
+      operationId: adminUpdateChallenge
+      summary: Update challenge (validated)
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/admin/content/{kind}/{id}/publish:
+    post:
+      operationId: adminPublish
+      summary: Publish/unpublish (re-validates on publish)
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                published:
+                  type: boolean
+  /api/v1/admin/content/{kind}/{id}:
+    delete:
+      operationId: adminDelete
+      summary: Permanently delete content
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/admin/reorder:
+    post:
+      operationId: adminReorder
+      summary: Set sibling order
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+      requestBody:
+        required: true
+        description: Always JSON (CSRF guard rejects other content types); send {} when empty.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind:
+                  type: string
+                ids:
+                  type: array
+                  items:
+                    type: string
+  /api/v1/admin/analytics:
+    get:
+      operationId: adminAnalytics
+      summary: Learner and challenge analytics
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+  /api/v1/admin/audit:
+    get:
+      operationId: adminAudit
+      summary: Recent administrative audit events
+      tags:
+      - admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+      - session: []
+      description: Requires role admin.
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: kubelab_session
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: object

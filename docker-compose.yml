@@ -1,0 +1,81 @@
+# Production: deployed by .github/workflows/deploy.yml, which writes .env from GitHub secrets/variables.
+# Local:
+#   docker compose up -d --build                    # app on http://127.0.0.1:8080 (dev defaults, no .env needed)
+#   docker compose up -d db                         # only Postgres on 127.0.0.1:5433 (for `go run` + `npm run dev`)
+#   docker compose --profile https up -d --build    # also serve the app over HTTPS at $DOMAIN (Caddy)
+name: kubelab
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kubelab
+      # Only applied when the volume is first created. Changing it later does NOT change the existing password.
+      POSTGRES_PASSWORD: ${KUBELAB_DB_PASSWORD:-kubelab-dev-password}
+      POSTGRES_DB: kubelab
+    ports:
+      # Loopback only: the database is never exposed publicly.
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
+    volumes:
+      - kubelab-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kubelab -d kubelab"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kubelab:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      KUBELAB_DATABASE_URL: postgres://kubelab:${KUBELAB_DB_PASSWORD:-kubelab-dev-password}@db:5432/kubelab?sslmode=disable
+      KUBELAB_ADDR: ":8080"
+      KUBELAB_STATIC_DIR: /app/web
+      KUBELAB_ADMIN_EMAIL: ${KUBELAB_ADMIN_EMAIL:-admin@kubelab.local}
+      KUBELAB_ADMIN_PASSWORD: ${KUBELAB_ADMIN_PASSWORD:-change-me-admin}
+      KUBELAB_COOKIE_SECURE: ${KUBELAB_COOKIE_SECURE:-false}
+      KUBELAB_ALLOWED_ORIGINS: ${KUBELAB_ALLOWED_ORIGINS:-http://localhost:5173}
+    ports:
+      # Loopback only by default; reach it through Caddy (DOMAIN), an SSH tunnel, or set APP_BIND=0.0.0.0.
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8080}:8080"
+    logging: *logging
+
+  # Optional HTTPS reverse proxy with automatic Let's Encrypt certificates.
+  # Needs DOMAIN in .env and the domain's DNS pointing at this server (ports 80/443 open).
+  caddy:
+    image: caddy:2.8.4-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging: *logging
+
+volumes:
+  kubelab-db:
+  caddy-data:
+  caddy-config:

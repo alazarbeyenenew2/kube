@@ -1,0 +1,241 @@
+id: m1-fundamentals
+title: Kubernetes fundamentals
+goal: Understand what Kubernetes is and how a cluster is organised.
+summary: Clusters, nodes, the control plane and how kubectl talks to all of it.
+coming_soon: false
+planned: []
+lessons:
+  - id: what-is-kubernetes
+    title: What is a Kubernetes cluster?
+    est_minutes: 12
+    body:
+      summary: A cluster is a set of machines managed as one; meet the control plane and the worker nodes.
+      objectives:
+        - Describe a cluster, a node and the control plane
+        - List the nodes of a cluster with kubectl
+        - Explain why workloads run on worker nodes
+      lab_template: empty
+      sections:
+        - type: markdown
+          title: One API, many machines
+          content: |
+            A **Kubernetes cluster** is a group of machines — called **nodes** — that Kubernetes manages as a
+            single pool of compute. You never SSH into a node to start an application. Instead you send the
+            cluster a description of what you want, and Kubernetes decides where it runs.
+
+            Nodes come in two flavours:
+
+            - **Control-plane nodes** run the "brain" of the cluster: the components that store desired
+              state, make scheduling decisions and run controllers.
+            - **Worker nodes** run your applications. Each worker runs a **kubelet** (the node agent) and a
+              container runtime.
+        - type: widget
+          widget: cluster-architecture
+        - type: terminal_exercise
+          id: list-nodes
+          title: "Practice: look at the cluster"
+          instructions: |
+            The terminal below is connected to a simulated three-node cluster. List its nodes and look at
+            their roles and status, then print where the API server lives.
+          commands:
+            - kubectl get nodes
+            - kubectl get nodes -o wide
+            - kubectl cluster-info
+        - type: callout
+          variant: tip
+          title: Reading the output
+          content: |
+            `ROLES` shows `control-plane` for the brain. `STATUS Ready` means the kubelet on that node is
+            healthy and reporting in. In this lab the control-plane node is marked unschedulable, so your
+            applications always land on `worker-1` or `worker-2` — just as on most production clusters.
+      knowledge_check:
+        - id: q-node
+          kind: single
+          prompt: What is a node?
+          options:
+            - A container
+            - A machine (physical or virtual) that is part of the cluster
+            - A YAML file
+          answer: [1]
+        - id: q-where
+          kind: single
+          prompt: Where do your application containers normally run?
+          options: ["On control-plane nodes", "On worker nodes", "Inside etcd", "On the machine running kubectl"]
+          answer: [1]
+          explanation: Workers run workloads; the control plane manages them.
+
+  - id: control-plane
+    title: The control plane, piece by piece
+    est_minutes: 15
+    body:
+      summary: API server, etcd, scheduler, controller manager and kubelet — and how a Deployment becomes running containers.
+      objectives:
+        - Name the control-plane components and what each one does
+        - Trace the path from kubectl apply to a running container
+        - Explain why everything goes through the API server
+      sections:
+        - type: markdown
+          title: The components
+          content: |
+            | Component | Runs on | Responsibility |
+            |---|---|---|
+            | **kube-apiserver** | control plane | The front door. Every read and write — from you, from controllers, from kubelets — goes through its REST API. It authenticates, validates and stores objects. |
+            | **etcd** | control plane | A consistent key-value store holding the cluster's entire state. Only the API server talks to it. |
+            | **kube-scheduler** | control plane | Watches for Pods with no node assigned and picks the best node based on free resources and constraints. |
+            | **kube-controller-manager** | control plane | Runs controllers — loops that compare desired with actual state and act, e.g. the ReplicaSet controller creates missing Pods. |
+            | **kubelet** | every node | The node agent. Sees Pods assigned to its node and asks the container runtime to start them, then reports status back. |
+            | **container runtime** | every node | containerd or CRI-O: pulls images and runs containers. |
+        - type: widget
+          widget: apply-flow
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            sequenceDiagram
+              participant U as kubectl
+              participant A as API server
+              participant E as etcd
+              participant C as Controllers
+              participant S as Scheduler
+              participant K as kubelet
+              U->>A: apply Deployment
+              A->>E: store Deployment
+              C->>A: watch: Deployment needs a ReplicaSet and Pods
+              C->>A: create ReplicaSet and Pods
+              S->>A: watch: Pod has no node
+              S->>A: bind Pod to worker-1
+              K->>A: watch: new Pod for worker-1
+              K->>K: pull image, start container
+              K->>A: report status Running
+        - type: callout
+          variant: info
+          title: Why everything talks to the API server
+          content: |
+            Components never call each other directly. They **watch** the API server for changes and write
+            their results back to it. This makes the system loosely coupled: if the scheduler restarts, it simply
+            resumes watching and catches up.
+        - type: callout
+          variant: mistake
+          title: Common misconception
+          content: |
+            "The scheduler starts containers." It does not — it only records *which node* a Pod should run on.
+            The kubelet on that node starts the containers.
+      knowledge_check:
+        - id: q-etcd
+          kind: single
+          prompt: Which component stores the cluster state?
+          options: ["kube-scheduler", "etcd", "kubelet", "kube-proxy"]
+          answer: [1]
+          explanation: etcd is the cluster's key-value store; only the API server reads and writes it.
+        - id: q-sched
+          kind: single
+          prompt: A Pod exists but has no node assigned. Which component acts next?
+          options: ["kubelet", "kube-scheduler", "etcd", "the container runtime"]
+          answer: [1]
+          explanation: The scheduler watches for unscheduled Pods and binds them to a node.
+
+  - id: kubectl-and-the-api
+    title: How kubectl talks to the cluster
+    est_minutes: 10
+    body:
+      summary: kubectl is an HTTP client for the API server. Learn the verbs and resource types you will use everywhere.
+      objectives:
+        - Explain what kubectl does when you run a command
+        - Use get, describe and explain to explore resources
+        - List the resource types a cluster supports
+      lab_template: pod-nginx
+      sections:
+        - type: markdown
+          title: kubectl is an API client
+          content: |
+            `kubectl` reads your **kubeconfig** to find the API server's address and your credentials, turns
+            your command into HTTPS requests, and prints the response. `kubectl get pods` is essentially
+            `GET /api/v1/namespaces/default/pods`.
+
+            Most commands follow the shape **`kubectl <verb> <resource> [name] [flags]`**:
+
+            - `get` — list resources in a table (`-o wide`, `-o yaml` for more)
+            - `describe` — a detailed, human-readable view including recent **events**
+            - `explain` — built-in documentation for any field
+            - `create`, `apply`, `delete`, `scale`, `logs`, `exec` — you will meet these next
+        - type: terminal_exercise
+          id: explore-api
+          title: "Practice: explore the API"
+          instructions: |
+            This lab already has one Pod running. List resource types, look at the Pod in a few formats and use
+            `explain` to read the docs for a Pod's `spec`.
+          commands:
+            - kubectl api-resources
+            - kubectl get pods
+            - kubectl get pod nginx -o yaml
+            - kubectl describe pod nginx
+            - kubectl explain pod.spec.containers
+        - type: callout
+          variant: tip
+          title: Short names
+          content: |
+            Many resources have short names: `po` (pods), `deploy` (deployments), `svc` (services),
+            `cm` (configmaps), `ns` (namespaces). `kubectl get po` works exactly like `kubectl get pods`.
+      knowledge_check:
+        - id: q-kubectl
+          kind: single
+          prompt: What does kubectl actually do when you run `kubectl get pods`?
+          options:
+            - It SSHes into every node and lists running containers
+            - It sends an HTTPS request to the API server and prints the response
+            - It reads etcd directly
+          answer: [1]
+          explanation: kubectl is a client of the API server; only the API server talks to etcd.
+        - id: q-describe
+          kind: single
+          prompt: Which command shows a resource's recent events, useful for troubleshooting?
+          options: ["kubectl get", "kubectl describe", "kubectl explain", "kubectl api-resources"]
+          answer: [1]
+
+challenges:
+  - id: label-the-cluster
+    title: Label the cluster and trace kubectl apply
+    definition:
+      kind: quiz
+      summary: Identify cluster components on a diagram and order the steps from apply to Running.
+      description: |
+        The diagram has lost its labels. Match each numbered box to the component that belongs there, then
+        put the steps that happen after `kubectl apply -f deployment.yaml` in the right order.
+        You need **80%** to pass.
+      diagram: cluster-architecture
+      passing_score: 80
+      questions:
+        - id: q-match
+          kind: match
+          prompt: Match each numbered box on the diagram to its component.
+          slots: ["1", "2", "3", "4", "5"]
+          options: ["kube-apiserver", "etcd", "kube-scheduler", "kube-controller-manager", "kubelet"]
+          matches:
+            "1": kube-apiserver
+            "2": etcd
+            "3": kube-scheduler
+            "4": kube-controller-manager
+            "5": kubelet
+          explanation: The API server sits in the middle; etcd behind it; scheduler and controllers watch it; kubelets run on every node.
+        - id: q-path
+          kind: order
+          prompt: Order the steps after `kubectl apply -f deployment.yaml`.
+          options:
+            - kubectl sends the Deployment to the API server, which validates it and stores it in etcd
+            - The Deployment and ReplicaSet controllers create Pod objects
+            - The scheduler assigns each new Pod to a node
+            - The kubelet on that node pulls the image and starts the containers
+            - The kubelet reports the Pod as Running to the API server
+          answer: [0, 1, 2, 3, 4]
+          explanation: Store → controllers create Pods → schedule → kubelet starts → status reported.
+        - id: q-direct
+          kind: single
+          prompt: Which component is the only one that reads and writes etcd?
+          options: ["kube-apiserver", "kubelet", "kube-scheduler", "kubectl"]
+          answer: [0]
+      hints:
+        - Every component communicates through one central component. Which one is in the middle of the diagram?
+        - etcd is storage, the scheduler only picks nodes, controllers create missing objects, kubelets run on each node.
+        - Nothing can happen to a Pod before it is stored; nothing can run before a node has been chosen.
+      solution_notes: |
+        1 = kube-apiserver, 2 = etcd, 3 = kube-scheduler, 4 = kube-controller-manager, 5 = kubelet.
+        Apply → stored in etcd → controllers create Pods → scheduler binds → kubelet starts → status Running.

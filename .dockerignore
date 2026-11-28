@@ -1,0 +1,9 @@
+**/node_modules
+frontend/dist
+frontend/test-results
+frontend/playwright-report
+.git
+.github
+.env
+.env.*
+backups

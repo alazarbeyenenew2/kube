@@ -1,0 +1,15 @@
+id: m10-security
+title: RBAC and security
+goal: Control who and what can access cluster resources.
+summary: Users, ServiceAccounts, Roles, bindings and Pod security.
+coming_soon: true
+planned:
+  - "Authentication vs authorization"
+  - "Users and ServiceAccounts"
+  - "Roles and ClusterRoles"
+  - "RoleBindings and ClusterRoleBindings"
+  - "Least privilege"
+  - "Pod security basics"
+  - "Challenge: grant a ServiceAccount read-only access to Pods in one namespace"
+lessons: []
+challenges: []

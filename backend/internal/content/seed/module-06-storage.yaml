@@ -1,0 +1,15 @@
+id: m6-storage
+title: Storage and StatefulSets
+goal: Understand persistent data in Kubernetes.
+summary: Volumes, PersistentVolumes and claims, StorageClasses and StatefulSets.
+coming_soon: true
+planned:
+  - "Ephemeral container storage"
+  - "Volumes"
+  - "PersistentVolumes and PersistentVolumeClaims"
+  - "StorageClasses"
+  - "StatefulSets"
+  - "Stateful application considerations"
+  - "Challenge: attach a PVC to a Pod and explain what happens to data on replacement"
+lessons: []
+challenges: []

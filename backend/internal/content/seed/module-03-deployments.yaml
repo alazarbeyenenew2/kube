@@ -1,0 +1,313 @@
+id: m3-deployments
+title: Deployments and ReplicaSets
+goal: Manage replicated, self-healing application workloads.
+summary: Desired state, reconciliation, scaling, rolling updates, rollbacks and Deployment troubleshooting.
+coming_soon: false
+planned: []
+lessons:
+  - id: deployments-intro
+    title: Deployments, ReplicaSets and desired state
+    est_minutes: 15
+    body:
+      summary: Why you almost never create Pods directly, and how controllers keep the right number running.
+      objectives:
+        - Explain the Deployment → ReplicaSet → Pod hierarchy
+        - Create a Deployment with several replicas
+        - Watch reconciliation replace a deleted Pod
+      lab_template: empty
+      sections:
+        - type: markdown
+          title: Let a controller own your Pods
+          content: |
+            A bare Pod that dies stays dead. A **Deployment** fixes that: you declare *"I want 3 replicas of
+            this Pod template"* and a controller makes it so — forever.
+
+            - The **Deployment** owns the rollout strategy and history.
+            - It creates a **ReplicaSet** for each version of the Pod template.
+            - The **ReplicaSet** creates or deletes **Pods** until the count matches.
+
+            This loop — *observe actual state, compare with desired state, act* — is called
+            **reconciliation**, and it is the heart of Kubernetes.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart TD
+              D[Deployment web<br/>replicas: 3] --> RS[ReplicaSet web-7d4b9c]
+              RS --> P1[Pod web-7d4b9c-abcde]
+              RS --> P2[Pod web-7d4b9c-fghij]
+              RS --> P3[Pod web-7d4b9c-klmno]
+        - type: terminal_exercise
+          id: create-deployment
+          title: "Practice: create a Deployment"
+          instructions: |
+            Create a Deployment named `web` running `nginx` with **2 replicas**. Then look at all three levels:
+            the Deployment, its ReplicaSet and its Pods. Notice how the Pod names start with the ReplicaSet name.
+          commands:
+            - kubectl create deployment web --image=nginx --replicas=2
+            - kubectl get deployments
+            - kubectl get replicasets
+            - kubectl get pods
+          checks:
+            - type: deployment_exists
+              name: web
+            - type: available_replicas
+              name: web
+              expected: 2
+        - type: terminal_exercise
+          id: self-healing
+          title: "Practice: watch self-healing"
+          optional: true
+          instructions: |
+            Delete one of the `web` Pods (copy a name from `kubectl get pods`) and list Pods again. A new Pod
+            with a different name appears — the ReplicaSet noticed that only one of two replicas was left.
+          commands:
+            - kubectl get pods
+            - kubectl delete pod <one-of-the-web-pods>
+            - kubectl get pods
+            - kubectl get events
+        - type: callout
+          variant: mistake
+          title: Common mistake
+          content: |
+            Deleting Pods to "stop" an application. The controller recreates them immediately. Scale the
+            Deployment to 0 or delete the Deployment instead.
+      knowledge_check:
+        - id: q-owner
+          kind: single
+          prompt: Which object directly creates and deletes the Pods of a Deployment?
+          options: ["The Deployment itself", "A ReplicaSet", "The scheduler", "The kubelet"]
+          answer: [1]
+          explanation: The Deployment manages ReplicaSets; each ReplicaSet maintains its Pod count.
+        - id: q-reconcile
+          kind: single
+          prompt: A Deployment wants 3 replicas and one Pod is deleted. What happens?
+          options:
+            - Nothing until you run kubectl apply again
+            - The ReplicaSet controller creates a replacement Pod
+            - The Deployment's replica count drops to 2
+          answer: [1]
+
+  - id: scaling-and-rollouts
+    title: Scaling, rolling updates and rollbacks
+    est_minutes: 18
+    body:
+      summary: Change the replica count, ship a new image version without downtime, and roll back.
+      objectives:
+        - Scale a Deployment up and down
+        - Perform a rolling update by changing the image
+        - Inspect rollout status and history, and undo a rollout
+      lab_template: deployment-web
+      sections:
+        - type: markdown
+          title: Scaling
+          content: |
+            Scaling just changes the desired replica count: `kubectl scale deployment web --replicas=4`.
+            The ReplicaSet creates or removes Pods to match. You can also edit `spec.replicas` in YAML and
+            re-apply — the result is identical.
+        - type: terminal_exercise
+          id: scale-web
+          title: "Practice: scale up"
+          instructions: |
+            This lab starts with a Deployment `web` running 2 replicas of `nginx:1.26`. Scale it to **4**
+            replicas and confirm all 4 become available.
+          commands:
+            - kubectl get deployment web
+            - kubectl scale deployment web --replicas=4
+            - kubectl get pods
+          checks:
+            - type: deployment_replicas
+              name: web
+              expected: 4
+            - type: available_replicas
+              name: web
+              expected: 4
+        - type: markdown
+          title: Rolling updates
+          content: |
+            Changing anything in the Pod template — most often the image — creates a **new ReplicaSet**. The
+            Deployment then shifts Pods over gradually: start some new ones, wait until they are ready, stop some
+            old ones, repeat. Users keep getting answers during the whole update.
+
+            Every change gets a **revision number**, which is what makes rollback possible.
+        - type: widget
+          widget: deployment-rollout
+        - type: terminal_exercise
+          id: update-image
+          title: "Practice: roll out a new version"
+          instructions: |
+            Update the `nginx` container of `web` to the image `nginx:1.27`, follow the rollout, and look at the
+            history. You will now have two ReplicaSets — the old one scaled to 0.
+          commands:
+            - kubectl set image deployment/web nginx=nginx:1.27
+            - kubectl rollout status deployment/web
+            - kubectl rollout history deployment/web
+            - kubectl get replicasets
+          checks:
+            - type: deployment_image
+              name: web
+              image: nginx:1.27
+            - type: deployment_revision_min
+              name: web
+              min: 2
+        - type: terminal_exercise
+          id: rollback
+          title: "Practice: roll back"
+          optional: true
+          instructions: |
+            Pretend 1.27 broke something. Undo the rollout and check which image is running now.
+          commands:
+            - kubectl rollout undo deployment/web
+            - kubectl describe deployment web
+        - type: callout
+          variant: tip
+          title: Record why you changed something
+          content: |
+            `kubectl annotate deployment/web kubernetes.io/change-cause="upgrade to 1.27"` makes the reason
+            show up in `rollout history`.
+      knowledge_check:
+        - id: q-newrs
+          kind: single
+          prompt: What does changing a Deployment's image create?
+          options: ["A new Deployment", "A new ReplicaSet", "A new node", "Nothing — Pods are edited in place"]
+          answer: [1]
+          explanation: Each Pod template version has its own ReplicaSet, which is what makes rollback possible.
+        - id: q-order-rollout
+          kind: order
+          prompt: Order the steps of a rolling update.
+          options:
+            - You change the image in the Deployment
+            - A new ReplicaSet starts some new Pods
+            - New Pods become Ready
+            - The old ReplicaSet is scaled down
+          answer: [0, 1, 2, 3]
+
+  - id: deployment-troubleshooting
+    title: Troubleshooting Deployments
+    est_minutes: 12
+    body:
+      summary: What a stuck rollout looks like, and how to find and fix the cause.
+      objectives:
+        - Recognise a rollout that cannot progress
+        - Read Deployment conditions and Pod events
+        - Fix a bad image and confirm the Deployment is healthy
+      lab_template: empty
+      sections:
+        - type: markdown
+          title: When a rollout gets stuck
+          content: |
+            If new Pods never become Ready, the Deployment **stops** the rollout and keeps the old Pods
+            running — a bad image doesn't take your whole app down. Signs:
+
+            - `kubectl rollout status` doesn't finish
+            - `kubectl get deploy` shows `UP-TO-DATE` lower than desired, or `AVAILABLE` stuck
+            - new Pods show `ImagePullBackOff` or `CrashLoopBackOff`
+
+            Work from the top down: `describe deployment` → `get pods` → `describe pod` / `logs`.
+        - type: terminal_exercise
+          id: bad-tag
+          title: "Practice: deploy a tag that doesn't exist"
+          instructions: |
+            Create a Deployment named `api` with the image `nginx:9.99` (no such tag) and 2 replicas.
+            Inspect the Deployment and one of its Pods until you have found the error message.
+          commands:
+            - kubectl create deployment api --image=nginx:9.99 --replicas=2
+            - kubectl get pods
+            - kubectl describe pod <an-api-pod>
+          checks:
+            - type: deployment_exists
+              name: api
+        - type: terminal_exercise
+          id: fix-tag
+          title: "Practice: fix it"
+          instructions: |
+            Set the image of the `nginx` container in `api` to `nginx:1.27`. The broken Pods are replaced by
+            healthy ones.
+          commands:
+            - kubectl set image deployment/api nginx=nginx:1.27
+            - kubectl rollout status deployment/api
+          checks:
+            - type: deployment_healthy
+              name: api
+      knowledge_check:
+        - id: q-stuck
+          kind: single
+          prompt: A new image is broken. What happens to the Pods of the previous version during the rollout?
+          options:
+            - They are deleted immediately
+            - They keep running until the new Pods become Ready
+            - They are converted to the new image
+          answer: [1]
+          explanation: Rolling updates only remove old Pods after new ones are available, protecting you from bad images.
+
+challenges:
+  - id: scale-and-update-web
+    title: Scale and update a web Deployment
+    definition:
+      kind: lab
+      summary: Create a Deployment, scale it to three replicas and roll out a new version.
+      description: |
+        **Task:**
+
+        1. Create a Deployment named **`web`** using the **`nginx:1.26`** image.
+        2. Scale it to **three** replicas and make sure all three are **available**.
+        3. Update the image to **`nginx:1.27`** with a rolling update.
+        4. Inspect the rollout with `kubectl rollout status` and `kubectl rollout history`.
+      lab_template: empty
+      max_commands: 8
+      passing_score: 70
+      requirements:
+        - type: deployment_exists
+          name: web
+        - type: deployment_replicas
+          name: web
+          expected: 3
+        - type: available_replicas
+          name: web
+          expected: 3
+        - type: deployment_image
+          name: web
+          image: nginx:1.27
+        - type: deployment_revision_min
+          name: web
+          min: 2
+      hints:
+        - A Deployment manages a desired number of replicas, and every Pod-template change is a new revision.
+        - Create the Deployment first, then change its replica count, then change its image.
+        - "Use `kubectl scale deployment web --replicas=...` and `kubectl set image deployment/web <container>=<image>`. The container is named after the image."
+      solution_notes: |
+        ```
+        kubectl create deployment web --image=nginx:1.26
+        kubectl scale deployment web --replicas=3
+        kubectl set image deployment/web nginx=nginx:1.27
+        kubectl rollout status deployment/web
+        ```
+
+  - id: fix-shop-rollout
+    title: "Troubleshoot: the shop won't start"
+    definition:
+      kind: lab
+      summary: Find out why the shop Deployment has no healthy Pods and fix it.
+      description: |
+        The `shop` Deployment was released this morning and none of its Pods are working.
+
+        **Task:** find the cause and fix it so that **every Pod of `shop` is Running and Ready**, the
+        Deployment runs **`nginx:1.27`** and still has **2 available replicas**. Don't delete and recreate the
+        Deployment — fix it in place.
+      lab_template: broken-image
+      passing_score: 70
+      requirements:
+        - type: deployment_healthy
+          name: shop
+        - type: deployment_image
+          name: shop
+          image: nginx:1.27
+        - type: available_replicas
+          name: shop
+          expected: 2
+      hints:
+        - Start with `kubectl get pods` — what status do the shop Pods have?
+        - "`kubectl describe pod <shop-pod>` shows an event explaining the problem. Read the image name very carefully."
+        - "The image can be changed with `kubectl set image deployment/shop <container>=<image>`. Find the container name with `kubectl describe deployment shop`."
+      solution_notes: |
+        The image is misspelled (`ngnix`). Fix it with
+        `kubectl set image deployment/shop ngnix=nginx:1.27` (the container is named after the original image).

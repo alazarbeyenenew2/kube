@@ -1,0 +1,270 @@
+id: m4-services
+title: Services and networking
+goal: Understand how workloads find and talk to each other.
+summary: Stable names in front of changing Pods — ClusterIP, NodePort, LoadBalancer, selectors, DNS and troubleshooting.
+coming_soon: false
+planned: []
+lessons:
+  - id: services-intro
+    title: Why Services exist
+    est_minutes: 15
+    body:
+      summary: Pod IPs change all the time; a Service gives a stable virtual IP and name that load-balances to matching Pods.
+      objectives:
+        - Explain why Pod IP addresses are not stable
+        - Create a ClusterIP Service for a Deployment
+        - Read a Service's endpoints and reach it by name
+      lab_template: deployment-web
+      sections:
+        - type: markdown
+          title: Pods come and go — their IPs too
+          content: |
+            Every Pod gets its own IP, but Pods are replaced during rollouts, scaling and node failures, and each
+            replacement gets a **new IP**. Hard-coding Pod IPs would break constantly.
+
+            A **Service** is a stable front door:
+
+            - a fixed **virtual IP** (the ClusterIP) and a **DNS name**,
+            - a **selector** that picks Pods by label,
+            - a list of **endpoints** — the IPs of the selected Pods that are Ready — kept up to date automatically.
+
+            Traffic sent to the Service is spread across the endpoints.
+        - type: widget
+          widget: service-traffic
+        - type: terminal_exercise
+          id: expose-web
+          title: "Practice: expose the Deployment"
+          instructions: |
+            Create a Service for the existing `web` Deployment on port 80, then look at the Service and its
+            endpoints. You should see the two Pod IPs behind it.
+          commands:
+            - kubectl expose deployment web --port=80 --target-port=80
+            - kubectl get services
+            - kubectl describe service web
+            - kubectl get endpoints web
+          checks:
+            - type: service_exists
+              name: web
+            - type: service_endpoints
+              name: web
+              expected: 2
+        - type: terminal_exercise
+          id: curl-web
+          title: "Practice: call it by name"
+          optional: true
+          instructions: |
+            From inside one of the Pods, call the Service by its DNS name. Kubernetes DNS resolves `web` (or
+            the full name `web.default.svc.cluster.local`) to the ClusterIP.
+          commands:
+            - kubectl get pods
+            - kubectl exec <a-web-pod> -- nslookup web
+            - kubectl exec <a-web-pod> -- curl -s http://web
+        - type: callout
+          variant: info
+          title: port vs targetPort
+          content: |
+            `port` is what clients connect to on the Service. `targetPort` is the **container** port traffic is
+            forwarded to. They're often both 80, but a Service on port 80 can forward to a container on 8080.
+      knowledge_check:
+        - id: q-why
+          kind: single
+          prompt: Why shouldn't a frontend connect to backend Pod IPs directly?
+          options:
+            - Pod IPs are private and can't be reached
+            - Pods are replaced over time and get new IPs; a Service keeps a stable address
+            - Pod IPs are slower than Service IPs
+          answer: [1]
+        - id: q-endpoints
+          kind: single
+          prompt: Which Pods become endpoints of a Service?
+          options:
+            - All Pods in the namespace
+            - Ready Pods whose labels match the Service's selector
+            - Pods created by the same user
+          answer: [1]
+
+  - id: service-types-and-dns
+    title: Service types and DNS
+    est_minutes: 12
+    body:
+      summary: ClusterIP for internal traffic, NodePort and LoadBalancer for outside access, and DNS-based discovery.
+      objectives:
+        - Choose between ClusterIP, NodePort and LoadBalancer
+        - Create a NodePort Service
+        - Use DNS names to reach Services across namespaces
+      lab_template: deployment-web
+      sections:
+        - type: markdown
+          title: Three ways in
+          content: |
+            | Type | Reachable from | Typical use |
+            |---|---|---|
+            | **ClusterIP** (default) | inside the cluster only | service-to-service traffic: frontend → API → database |
+            | **NodePort** | `<any-node-IP>:<30000–32767>` | simple external access, labs, bare-metal setups |
+            | **LoadBalancer** | an external IP from your cloud provider | production internet-facing services on cloud clusters |
+
+            Each type builds on the previous one: a NodePort Service also has a ClusterIP, and a LoadBalancer
+            also has a NodePort.
+        - type: terminal_exercise
+          id: nodeport
+          title: "Practice: a NodePort Service"
+          instructions: |
+            Expose `web` a second time as a **NodePort** Service named `web-public` on port 80. Note the port in
+            the 30000–32767 range that Kubernetes assigned.
+          commands:
+            - kubectl expose deployment web --name=web-public --type=NodePort --port=80
+            - kubectl get services
+          checks:
+            - type: service_type
+              name: web-public
+              service_type: NodePort
+            - type: service_endpoints
+              name: web-public
+              expected: 2
+        - type: markdown
+          title: DNS names
+          content: |
+            Every Service gets a DNS name **`<service>.<namespace>.svc.cluster.local`**. Inside the same
+            namespace the short name (`web`) is enough; from another namespace use `web.default`.
+        - type: callout
+          variant: limitation
+          title: Simulator limitation
+          content: |
+            The simulated cluster has no cloud provider, so `LoadBalancer` Services never receive an external IP
+            here (on a local real cluster they'd stay `<pending>` too). Use NodePort to practise external access.
+      knowledge_check:
+        - id: q-type
+          kind: single
+          prompt: Which Service type should a database used only by your API have?
+          options: ["ClusterIP", "NodePort", "LoadBalancer"]
+          answer: [0]
+          explanation: Internal-only traffic should not be exposed outside the cluster.
+        - id: q-dns
+          kind: single
+          prompt: From a Pod in namespace `shop`, which name reaches Service `api` in namespace `default`?
+          options: ["api", "api.default", "default.api", "api.shop"]
+          answer: [1]
+
+  - id: network-troubleshooting
+    title: When a Service doesn't work
+    est_minutes: 15
+    body:
+      summary: The two classic Service bugs — a selector that matches nothing and the wrong targetPort.
+      objectives:
+        - Diagnose a Service with no endpoints
+        - Fix a selector to match Pod labels
+        - Check targetPort against the container port
+      lab_template: selector-mismatch
+      sections:
+        - type: markdown
+          title: A checklist
+          content: |
+            1. **Does the Service have endpoints?** `kubectl get endpoints <svc>`. Empty → the selector matches
+               no Ready Pods.
+            2. **Compare labels.** `kubectl describe svc <svc>` shows the selector;
+               `kubectl get pods --show-labels` shows Pod labels. One typo is enough to break it.
+            3. **Check ports.** The Service's `targetPort` must be the port the container actually listens on.
+            4. **Are the Pods Ready?** Pods that aren't Ready are removed from endpoints.
+        - type: terminal_exercise
+          id: fix-selector
+          title: "Practice: repair the selector"
+          instructions: |
+            `web-service` was created from `web-service.yaml` (see the YAML tab) but routes to nothing.
+            Compare its selector with the labels on the `web` Pods, fix the file and apply it again.
+          commands:
+            - kubectl get endpoints web-service
+            - kubectl describe service web-service
+            - kubectl get pods --show-labels
+            - kubectl apply -f web-service.yaml
+          checks:
+            - type: service_endpoints
+              name: web-service
+              expected: 2
+        - type: callout
+          variant: mistake
+          title: Common mistake
+          content: |
+            Changing labels on Pods to match a broken Service. The Deployment will soon replace those Pods with
+            new ones carrying the original labels. Fix the Service selector — or the Deployment template.
+      knowledge_check:
+        - id: q-noep
+          kind: single
+          prompt: "`kubectl get endpoints api` shows `<none>`. What is the most likely cause?"
+          options:
+            - The Service's selector matches no Ready Pods
+            - The Service type is ClusterIP
+            - DNS is down
+          answer: [0]
+
+challenges:
+  - id: web-service
+    title: Put a Service in front of your app
+    definition:
+      kind: lab
+      summary: Create a two-replica Deployment and a ClusterIP Service that selects both Pods.
+      description: |
+        **Task:**
+
+        1. Create a Deployment named **`frontend`** running **`nginx`** with **two** replicas.
+        2. Create a **ClusterIP** Service named **`web-service`** that listens on **port 80**.
+        3. Make sure its selector matches the `frontend` Pods so that it routes to **both** of them.
+
+        Verify with `kubectl get endpoints web-service`.
+      lab_template: empty
+      max_commands: 6
+      passing_score: 70
+      requirements:
+        - type: available_replicas
+          name: frontend
+          expected: 2
+        - type: service_exists
+          name: web-service
+        - type: service_type
+          name: web-service
+          service_type: ClusterIP
+        - type: service_port
+          name: web-service
+          port: 80
+        - type: service_selects_deployment
+          name: web-service
+          deployment: frontend
+        - type: service_endpoints
+          name: web-service
+          expected: 2
+      hints:
+        - A Service finds Pods by label selector. A Deployment created with kubectl labels its Pods `app=<name>`.
+        - "`kubectl expose` creates a Service for a Deployment and copies the right selector. It needs a port and can take a custom name."
+        - "Try `kubectl expose deployment frontend --name=... --port=...` and then `kubectl get endpoints`."
+      solution_notes: |
+        ```
+        kubectl create deployment frontend --image=nginx --replicas=2
+        kubectl expose deployment frontend --name=web-service --port=80
+        ```
+
+  - id: fix-api-service
+    title: "Troubleshoot: the API is unreachable"
+    definition:
+      kind: lab
+      summary: Calls to the api Service fail. Find out why and fix it.
+      description: |
+        The `api` Deployment is healthy, but every request to `http://api` from inside the cluster fails.
+        Try it yourself: `kubectl exec <api-pod> -- curl -s http://api`.
+
+        **Task:** fix the Service so that it forwards to the port the API actually listens on, and still routes
+        to **both** API Pods. Prove it works with `curl` from a Pod.
+      lab_template: target-port
+      passing_score: 70
+      requirements:
+        - type: service_target_port
+          name: api
+          target_port: 8080
+        - type: service_endpoints
+          name: api
+          expected: 2
+      hints:
+        - The Service has endpoints, so the selector is fine. Look at the ports instead.
+        - Compare the Service's `TargetPort` (`kubectl describe svc api`) with the container port of the Pods (`kubectl describe pod`).
+        - "Recreate the Service with the right `--target-port`: delete it and run `kubectl expose deployment api --port=80 --target-port=...`."
+      solution_notes: |
+        The container listens on 8080 but the Service forwards to 80.
+        `kubectl delete service api` and `kubectl expose deployment api --port=80 --target-port=8080`.

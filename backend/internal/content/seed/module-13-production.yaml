@@ -1,0 +1,15 @@
+id: m13-production
+title: Production deployment project
+goal: Deploy and operate a complete multi-service application.
+summary: "A capstone: frontend, API, database and worker with config, probes, scaling and safe rollouts."
+coming_soon: true
+planned:
+  - "Project brief"
+  - "Namespaces and configuration"
+  - "Database with persistent storage"
+  - "API and frontend Deployments with probes"
+  - "Ingress and autoscaling"
+  - "Rolling update and rollback drill"
+  - "Final validation"
+lessons: []
+challenges: []

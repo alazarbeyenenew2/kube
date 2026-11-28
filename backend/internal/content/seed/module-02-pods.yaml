@@ -1,0 +1,316 @@
+id: m2-pods
+title: Pods
+goal: Create, inspect and troubleshoot Pods.
+summary: The smallest deployable unit — its lifecycle, YAML structure, labels, logs and common errors.
+coming_soon: false
+planned: []
+lessons:
+  - id: what-is-a-pod
+    title: What is a Pod?
+    est_minutes: 12
+    body:
+      summary: Why Kubernetes schedules Pods instead of bare containers, and how a Pod moves through its lifecycle.
+      objectives:
+        - Explain what a Pod is and why it wraps containers
+        - Describe the Pod lifecycle phases
+        - Inspect a running Pod with get, describe and logs
+      lab_template: pod-nginx
+      sections:
+        - type: markdown
+          title: A Pod wraps one or more containers
+          content: |
+            A **Pod** is the smallest thing Kubernetes runs. It wraps one or more containers that:
+
+            - are always scheduled **together on the same node**,
+            - share **one IP address** and port space (they talk over `localhost`),
+            - can share **volumes**.
+
+            Most Pods have exactly one container. Extra "sidecar" containers are for helpers that must live
+            right next to the app, such as a log shipper.
+
+            Why not schedule containers directly? Because some containers must stay together, and because the
+            Pod gives Kubernetes one unit to place, network, restart and report on.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart TB
+              subgraph node[worker-1]
+                subgraph pod[Pod nginx - IP 10.244.1.5]
+                  c1[container: nginx :80]
+                end
+              end
+        - type: widget
+          widget: pod-lifecycle
+        - type: terminal_exercise
+          id: inspect-nginx
+          title: "Practice: inspect a running Pod"
+          instructions: |
+            A Pod called `nginx` is already running. Find which node it is on and its IP, read its details and
+            events, and look at its logs.
+          commands:
+            - kubectl get pods
+            - kubectl get pods -o wide
+            - kubectl describe pod nginx
+            - kubectl logs nginx
+        - type: callout
+          variant: info
+          title: Pods are disposable
+          content: |
+            A Pod is never "repaired" or moved. If its node dies, the Pod is gone; something else (a Deployment,
+            next module) creates a **new** Pod with a new name and IP. Treat Pods like cattle, not pets.
+      knowledge_check:
+        - id: q-share
+          kind: multi
+          prompt: What do containers in the same Pod share? (select all that apply)
+          options: ["The same node", "One IP address", "The same image", "Volumes, if declared"]
+          answer: [0, 1, 3]
+          explanation: Containers in a Pod are co-located and share network and volumes, but each has its own image.
+        - id: q-pending
+          kind: single
+          prompt: A Pod shows `Pending`. What does that usually mean?
+          options:
+            - It has not been scheduled yet, or its images are still being pulled
+            - Its containers exited successfully
+            - It is running and serving traffic
+          answer: [0]
+
+  - id: creating-pods
+    title: Creating Pods with commands and YAML
+    est_minutes: 15
+    body:
+      summary: Create Pods imperatively with kubectl run and declaratively with a manifest; add labels.
+      objectives:
+        - Create a Pod with kubectl run
+        - Read and write the four top-level fields of a manifest
+        - Add and use labels
+      lab_template: empty
+      sections:
+        - type: markdown
+          title: Imperative vs declarative
+          content: |
+            **Imperative**: you tell kubectl what to do right now — `kubectl run hello --image=httpd`.
+            Quick for experiments.
+
+            **Declarative**: you write the desired state in a YAML **manifest** and `kubectl apply -f` it. The
+            file can be reviewed, versioned in Git and re-applied safely. This is how real teams work.
+        - type: terminal_exercise
+          id: run-hello
+          title: "Practice: create a Pod imperatively"
+          instructions: |
+            Create a Pod named `hello` that runs the Apache web server image `httpd`. Then watch it go from
+            `ContainerCreating` to `Running` by listing Pods a couple of times.
+          commands:
+            - kubectl run hello --image=httpd --port=80
+            - kubectl get pods
+          checks:
+            - type: pod_exists
+              name: hello
+            - type: pod_image
+              name: hello
+              image: httpd
+            - type: pod_running
+              name: hello
+        - type: markdown
+          title: Anatomy of a manifest
+          content: |
+            Every Kubernetes object has the same four top-level fields:
+
+            - `apiVersion` — the API group and version (`v1` for Pods)
+            - `kind` — the type of object
+            - `metadata` — name, namespace, **labels** and annotations
+            - `spec` — the desired state; for a Pod, its containers
+        - type: code
+          language: yaml
+          title: pod.yaml
+          content: |
+            apiVersion: v1
+            kind: Pod
+            metadata:
+              name: cache
+              labels:
+                app: cache
+                tier: backend
+            spec:
+              containers:
+                - name: redis
+                  image: redis:7.2
+                  ports:
+                    - containerPort: 6379
+        - type: terminal_exercise
+          id: apply-cache
+          title: "Practice: apply a manifest"
+          instructions: |
+            Open the **YAML** tab, paste the manifest above into a file named `pod.yaml` and click **Apply**
+            (or save it and run `kubectl apply -f pod.yaml`). Then select Pods by label.
+          commands:
+            - kubectl apply -f pod.yaml
+            - kubectl get pods --show-labels
+            - kubectl get pods -l tier=backend
+          checks:
+            - type: pod_running
+              name: cache
+            - type: pod_label
+              name: cache
+              labels:
+                tier: backend
+        - type: callout
+          variant: tip
+          title: Labels are how Kubernetes groups things
+          content: |
+            Labels are key/value pairs on any object. They do nothing on their own, but **selectors** use them:
+            Services and Deployments find "their" Pods by label. Annotations look similar but are for
+            non-identifying metadata (build info, tool configuration) and cannot be selected on.
+      knowledge_check:
+        - id: q-fields
+          kind: multi
+          prompt: Which are top-level fields of every Kubernetes manifest? (select all that apply)
+          options: ["apiVersion", "kind", "metadata", "containers", "spec"]
+          answer: [0, 1, 2, 4]
+          explanation: "`containers` lives inside `spec` for Pods."
+        - id: q-label
+          kind: single
+          prompt: Which command lists only Pods labelled `tier=backend`?
+          options:
+            - kubectl get pods tier=backend
+            - kubectl get pods -l tier=backend
+            - kubectl describe labels tier=backend
+          answer: [1]
+
+  - id: pod-errors
+    title: Logs, events and common Pod errors
+    est_minutes: 15
+    body:
+      summary: Diagnose ErrImagePull, CrashLoopBackOff and Pending Pods using describe, events and logs.
+      objectives:
+        - Recognise the most common Pod error states
+        - Use events and logs to find the cause
+        - Fix a Pod by recreating it with the right image
+      lab_template: empty
+      sections:
+        - type: markdown
+          title: The usual suspects
+          content: |
+            | Status | What it means | Where to look |
+            |---|---|---|
+            | `ErrImagePull` / `ImagePullBackOff` | The image name or tag doesn't exist, or the registry needs credentials | `kubectl describe pod` → Events |
+            | `CrashLoopBackOff` | The container starts, exits with an error, and Kubernetes keeps restarting it with growing delays | `kubectl logs <pod>` (add `--previous` on a real cluster) |
+            | `CreateContainerConfigError` | A referenced ConfigMap or Secret is missing | `kubectl describe pod` → Events |
+            | `Pending` for a long time | No node has enough CPU/memory, or a constraint can't be met | `kubectl describe pod` → Events |
+
+            **Rule of thumb:** `describe` tells you what *Kubernetes* thinks went wrong; `logs` tells you what
+            *your application* said before it died.
+        - type: terminal_exercise
+          id: typo-pod
+          title: "Practice: break it on purpose"
+          instructions: |
+            Create a Pod named `typo` with the image `ngnix` (note the misspelling). List Pods a few times,
+            then use `describe` to find the event that explains the failure.
+          commands:
+            - kubectl run typo --image=ngnix
+            - kubectl get pods
+            - kubectl describe pod typo
+          checks:
+            - type: pod_exists
+              name: typo
+        - type: terminal_exercise
+          id: fix-typo
+          title: "Practice: fix it"
+          instructions: |
+            A Pod's image can't be edited in place with `kubectl run`. Delete `typo` and create a Pod named
+            `fixed` with the correct image `nginx`. Confirm it is Running.
+          commands:
+            - kubectl delete pod typo
+            - kubectl run fixed --image=nginx
+            - kubectl get pods
+          checks:
+            - type: pod_running
+              name: fixed
+        - type: callout
+          variant: mistake
+          title: Common mistake
+          content: |
+            Waiting for `ImagePullBackOff` to fix itself. Back-off only means Kubernetes is retrying more slowly —
+            it will retry forever. Fix the image reference.
+      knowledge_check:
+        - id: q-crash
+          kind: single
+          prompt: A Pod is in `CrashLoopBackOff`. What is the most useful first command?
+          options: ["kubectl logs <pod>", "kubectl get nodes", "kubectl explain pod", "kubectl api-resources"]
+          answer: [0]
+          explanation: The container is starting and exiting — its own log output usually says why.
+        - id: q-pull
+          kind: single
+          prompt: Where do you find the reason for `ErrImagePull`?
+          options: ["In the application logs", "In the Events section of kubectl describe pod", "In etcd"]
+          answer: [1]
+          explanation: The container never started, so there are no application logs — the kubelet's events explain it.
+
+challenges:
+  - id: create-web-pod
+    title: Run a web Pod
+    definition:
+      kind: lab
+      summary: Create a Pod named web running nginx with port 80 declared.
+      description: |
+        Your team needs a quick web server to test a load balancer.
+
+        **Task:** create a Pod named **`web`** that runs the **`nginx`** image and declares **container
+        port 80** in its specification. Make sure it is **Running**, and verify it with `kubectl get pods`
+        and `kubectl describe pod web`.
+
+        You can use a `kubectl` command or write a manifest in the YAML tab — both are fine.
+      lab_template: empty
+      max_commands: 6
+      passing_score: 70
+      requirements:
+        - type: pod_exists
+          name: web
+        - type: pod_image
+          name: web
+          image: nginx
+        - type: pod_container_port
+          name: web
+          port: 80
+        - type: pod_running
+          name: web
+      hints:
+        - A Pod is the smallest unit you can run. `kubectl run` creates a single Pod.
+        - "`kubectl run` takes the Pod name and an `--image` flag. Ports are declared with another flag."
+        - "Try `kubectl run web --image=... --port=...`, then check `kubectl describe pod web` for `Port:`."
+      solution_notes: |
+        `kubectl run web --image=nginx --port=80` creates the Pod and declares containerPort 80.
+        The equivalent manifest sets `spec.containers[0].ports[0].containerPort: 80`.
+
+  - id: fix-and-label
+    title: "Troubleshoot: a Pod that won't start"
+    definition:
+      kind: lab
+      summary: Replace a broken Pod and label it correctly.
+      description: |
+        A colleague tried to start a cache and left this lab broken. Investigate first:
+        `kubectl get pods` and `kubectl describe pod`.
+
+        **Task:** end up with a Pod named **`cache`** that runs the **`redis`** image, is **Running**, and
+        has the labels **`app=cache`** and **`tier=backend`**. Remove anything broken — there must be no
+        failing Pods left in the namespace.
+      lab_template: broken-cache
+      passing_score: 70
+      requirements:
+        - type: pod_running
+          name: cache
+        - type: pod_image
+          name: cache
+          image: redis
+        - type: pod_label
+          name: cache
+          labels:
+            app: cache
+            tier: backend
+        - type: no_unhealthy_pods
+      hints:
+        - Pods can't change image in place with `kubectl run`. You need a new Pod — and the old broken one must go.
+        - "`kubectl run` accepts `--labels=key=value,key2=value2`. You can also add labels later with `kubectl label`."
+        - "Delete the broken Pod, run a new `cache` Pod with `--image=redis` and the two labels, then check `kubectl get pods --show-labels`."
+      solution_notes: |
+        `kubectl delete pod cache` then
+        `kubectl run cache --image=redis --labels=app=cache,tier=backend`.

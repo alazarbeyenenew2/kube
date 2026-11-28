@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+/* Design tokens: dark navy base, one sky accent, semantic green/amber/red. */
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --color-base: #0b1120;
+  --color-panel: #111a2e;
+  --color-panel-2: #16213a;
+  --color-line: #24314f;
+  --color-line-strong: #34446a;
+  --color-ink: #e6ebf5;
+  --color-ink-2: #a9b4cc;
+  --color-ink-3: #7584a3;
+  --color-accent: #38bdf8;
+  --color-accent-strong: #0ea5e9;
+  --color-accent-ink: #04263a;
+  --color-ok: #34d399;
+  --color-warn: #fbbf24;
+  --color-bad: #f87171;
+}
+
+html, body, #root { height: 100%; }
+body {
+  background: var(--color-base);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 4px; }
+
+/* Markdown rendered from lesson content (no raw HTML is ever rendered). */
+.prose-lab { line-height: 1.65; color: var(--color-ink); }
+.prose-lab h2 { font-size: 1.15rem; font-weight: 600; margin: 1.4rem 0 .6rem; }
+.prose-lab h3 { font-size: 1rem; font-weight: 600; margin: 1.2rem 0 .5rem; }
+.prose-lab p { margin: .6rem 0; }
+.prose-lab ul, .prose-lab ol { margin: .6rem 0 .6rem 1.3rem; }
+.prose-lab ul { list-style: disc; }
+.prose-lab ol { list-style: decimal; }
+.prose-lab li { margin: .25rem 0; }
+.prose-lab strong { color: #fff; font-weight: 600; }
+.prose-lab a { color: var(--color-accent); text-decoration: underline; }
+.prose-lab code { font-family: var(--font-mono); font-size: .85em; background: var(--color-panel-2); border: 1px solid var(--color-line); padding: .05rem .35rem; border-radius: 5px; color: #bae6fd; }
+.prose-lab pre { background: #070c18; border: 1px solid var(--color-line); border-radius: 8px; padding: .8rem 1rem; overflow-x: auto; margin: .8rem 0; }
+.prose-lab pre code { background: none; border: 0; padding: 0; color: var(--color-ink); }
+.prose-lab table { width: 100%; border-collapse: collapse; margin: .9rem 0; font-size: .9rem; display: block; overflow-x: auto; }
+.prose-lab th, .prose-lab td { border: 1px solid var(--color-line); padding: .45rem .6rem; text-align: left; vertical-align: top; }
+.prose-lab th { background: var(--color-panel-2); font-weight: 600; }
+
+.mermaid-box svg { max-width: 100%; height: auto; }
+
+.scroll-thin { scrollbar-width: thin; scrollbar-color: var(--color-line-strong) transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

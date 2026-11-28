@@ -1,0 +1,14 @@
+id: m12-observability
+title: Observability and troubleshooting
+goal: Diagnose failures in a cluster systematically.
+summary: Logs, events, metrics and a repeatable troubleshooting workflow.
+coming_soon: true
+planned:
+  - "Logs"
+  - "Events"
+  - "Metrics"
+  - "Pod and node troubleshooting"
+  - "Networking and configuration errors"
+  - "Challenge: repair three intentionally broken resources"
+lessons: []
+challenges: []

@@ -1,0 +1,14 @@
+id: m11-helm
+title: Helm and application packaging
+goal: Package and deploy applications repeatably.
+summary: Charts, values, releases, upgrades and rollbacks.
+coming_soon: true
+planned:
+  - "What Helm is"
+  - "Charts"
+  - "Values"
+  - "Templates"
+  - "Releases, upgrades and rollbacks"
+  - "Challenge: install a chart with custom values, then upgrade and roll back"
+lessons: []
+challenges: []

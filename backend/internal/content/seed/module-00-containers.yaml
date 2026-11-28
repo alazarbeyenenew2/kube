@@ -1,0 +1,233 @@
+id: m0-containers
+title: Container foundations
+goal: Make sure you understand the building blocks Kubernetes is built on.
+summary: Containers, images, runtimes — and the problems that appear once you run more than a handful of them.
+coming_soon: false
+planned: []
+lessons:
+  - id: containers-and-images
+    title: Containers and images
+    est_minutes: 10
+    body:
+      summary: What a container really is, and how an image differs from a running container.
+      objectives:
+        - Explain what a container is in terms of processes and isolation
+        - Tell the difference between an image and a container
+        - Read an image reference such as nginx:1.27
+      sections:
+        - type: markdown
+          title: A container is a process with a fence around it
+          content: |
+            A **container** is an ordinary Linux process that the kernel isolates from the rest of the machine:
+
+            - it sees its **own filesystem** (from the image),
+            - its **own network interfaces and ports**,
+            - its **own process list**, and
+            - **resource limits** on CPU and memory.
+
+            There is no virtual machine and no second operating system. That is why containers start in
+            milliseconds and why you can run dozens of them on a laptop.
+        - type: widget
+          widget: container-vs-vm
+        - type: markdown
+          title: Image vs container
+          content: |
+            An **image** is a read-only, layered package: application files, libraries and metadata such as
+            the default command and the ports it expects. A **container** is a *running instance* of an image,
+            with a thin writable layer on top.
+
+            One image → many containers. Delete a container and the image is still there; start another
+            container from it and you get a fresh copy of the original files.
+
+            An image reference has a **repository** and a **tag**:
+
+            | Reference | Repository | Tag |
+            |---|---|---|
+            | `nginx:1.27` | `nginx` | `1.27` |
+            | `redis` | `redis` | `latest` (implicit) |
+            | `kubelab/hello-api:1.0` | `kubelab/hello-api` | `1.0` |
+        - type: widget
+          widget: image-layers
+        - type: callout
+          variant: usecase
+          title: Real-world use
+          content: |
+            A team builds one image per release (`shop-api:2.3.1`) in CI. The same image runs on a developer
+            laptop, in staging and in production — only the configuration differs. "It works on my machine"
+            stops being a problem because the machine is in the image.
+        - type: callout
+          variant: mistake
+          title: Common mistake
+          content: |
+            Relying on `:latest`. It is just a tag name, not "the newest version", and it can point to a
+            different image tomorrow. Production workloads should pin an explicit tag.
+      knowledge_check:
+        - id: q-image-vs-container
+          kind: single
+          prompt: You start three containers from the image `nginx:1.27`. How many copies of the image exist on the machine?
+          options:
+            - Three — one per container
+            - One — every container shares the read-only image and adds its own writable layer
+            - None — the image is deleted once a container starts
+          answer: [1]
+          explanation: Images are shared and read-only; each container only adds a thin writable layer.
+        - id: q-tag
+          kind: single
+          prompt: Which tag does the reference `redis` use?
+          options: ["stable", "latest", "the newest released version", "none — a tag is required"]
+          answer: [1]
+          explanation: Without a tag, the runtime uses the tag named `latest`, whatever it currently points to.
+        - id: q-container-is
+          kind: multi
+          prompt: Which statements about containers are true? (select all that apply)
+          options:
+            - A container runs its own copy of a full operating system kernel
+            - A container is an isolated process on the host's kernel
+            - A container can have CPU and memory limits
+            - Files written inside a container change the image
+          answer: [1, 2]
+          explanation: Containers share the host kernel; writes go to the container's own writable layer, never the image.
+
+  - id: runtimes-and-orchestration
+    title: Runtimes and why orchestration exists
+    est_minutes: 12
+    body:
+      summary: Docker vs container runtimes, and what goes wrong when you run many containers by hand.
+      objectives:
+        - Distinguish Docker tooling from the container runtime Kubernetes uses
+        - List the problems orchestration solves
+        - Describe what Kubernetes adds on top of a container runtime
+      sections:
+        - type: markdown
+          title: Docker, containerd and the CRI
+          content: |
+            **Docker** is a developer toolkit: it builds images, runs containers and offers a friendly CLI.
+            Underneath, Docker uses a **container runtime** called *containerd* to actually create containers.
+
+            Kubernetes talks to runtimes through the **Container Runtime Interface (CRI)**. Most clusters use
+            containerd or CRI-O directly — no Docker daemon is involved. Images you build with Docker still work
+            everywhere, because they follow the open OCI image format.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart LR
+              dev[docker build] --> img[(OCI image in a registry)]
+              img --> k[kubelet on a node]
+              k -- CRI --> rt[containerd / CRI-O]
+              rt --> c1[container]
+              rt --> c2[container]
+        - type: markdown
+          title: The trouble with running containers by hand
+          content: |
+            One container on one machine is easy. Now imagine an online shop with a frontend, an API, a worker
+            and a database, each needing several copies across five servers:
+
+            - **Placement** — which server has enough free CPU and memory?
+            - **Self-healing** — who restarts a crashed container at 3 a.m.? What if the whole server dies?
+            - **Scaling** — traffic doubles on Black Friday; who starts more copies, and where?
+            - **Discovery** — copies move around and get new IP addresses; how does the frontend find the API?
+            - **Rollouts** — how do you ship version 2 without downtime, and roll back if it breaks?
+            - **Configuration** — how do you inject settings and passwords without baking them into images?
+
+            A **container orchestrator** automates all of this. **Kubernetes** is the most widely used one.
+        - type: callout
+          variant: info
+          title: Desired state
+          content: |
+            The key idea of Kubernetes: you describe **what you want** ("3 copies of shop-api:2.3, reachable
+            as `shop-api`"), and Kubernetes continuously works to make reality match — restarting, rescheduling
+            and replacing things as needed. You will see this *reconciliation* in action in the labs.
+        - type: callout
+          variant: limitation
+          title: About the labs on this platform
+          content: |
+            The terminal in these lessons talks to a **simulated cluster** that runs in the platform, not a real
+            Kubernetes installation. It behaves like Kubernetes for the commands taught here, and nothing you type
+            can affect a real machine.
+      knowledge_check:
+        - id: q-cri
+          kind: single
+          prompt: What does Kubernetes use to start containers on a node?
+          options:
+            - The Docker CLI, through SSH
+            - A container runtime such as containerd, through the CRI
+            - A virtual machine per container
+          answer: [1]
+          explanation: The kubelet asks a CRI-compatible runtime (containerd, CRI-O) to create containers.
+        - id: q-problems
+          kind: multi
+          prompt: Which problems does an orchestrator solve? (select all that apply)
+          options:
+            - Restarting crashed containers automatically
+            - Writing your application's business logic
+            - Deciding which server runs each container
+            - Letting services find each other while containers move
+          answer: [0, 2, 3]
+          explanation: Orchestration is about running, placing, healing and connecting workloads — not writing them.
+
+challenges:
+  - id: orchestration-needs
+    title: "Architecture review: what needs orchestration?"
+    definition:
+      kind: quiz
+      summary: Analyse a small application and decide where orchestration helps.
+      description: |
+        A startup runs **"Bookly"**, a book-swap site, on a single virtual machine with Docker Compose:
+
+        - `web` — a frontend (stateless), 1 copy
+        - `api` — a REST API (stateless), 1 copy
+        - `worker` — sends notification emails from a queue, 1 copy
+        - `postgres` — the database, 1 copy with a data volume
+
+        Traffic is growing, the VM crashed twice last month, and every deploy causes a minute of downtime.
+        Answer the review questions below. You need **70%** to pass.
+      passing_score: 70
+      questions:
+        - id: q-spof
+          kind: single
+          prompt: What is the biggest reliability problem with the current setup?
+          options:
+            - The images are too large
+            - Everything runs on one machine — if it dies, the whole site is down until someone fixes it
+            - Docker Compose uses YAML
+          answer: [1]
+          explanation: A single host is a single point of failure; an orchestrator spreads workloads over several nodes and reschedules them.
+        - id: q-scale
+          kind: multi
+          prompt: Which components can simply be scaled to several identical copies? (select all that apply)
+          options: ["web", "api", "worker", "postgres"]
+          answer: [0, 1, 2]
+          explanation: Stateless components scale horizontally. Databases need replication-aware tooling (StatefulSets, operators).
+        - id: q-downtime
+          kind: single
+          prompt: Which orchestrator feature removes the downtime during deploys?
+          options: ["Rolling updates", "Namespaces", "Larger nodes", "Image tags"]
+          answer: [0]
+          explanation: A rolling update starts new copies before stopping old ones, so some copies always serve traffic.
+        - id: q-discovery
+          kind: single
+          prompt: When `api` runs as three copies that may move between machines, how should `web` find it?
+          options:
+            - Hard-code the IP address of each copy
+            - Through a stable service name that load-balances to whichever copies are healthy
+            - Restart web every time an api copy moves
+          answer: [1]
+          explanation: Kubernetes Services give a stable name and virtual IP in front of a changing set of Pods.
+        - id: q-order
+          kind: order
+          prompt: Put the migration steps in a sensible order.
+          options:
+            - Package each component as a container image with a pinned tag
+            - Describe the desired state (copies, ports, configuration) as Kubernetes manifests
+            - Apply the manifests to a cluster with several nodes
+            - Scale the stateless components and roll out new versions without downtime
+          answer: [0, 1, 2, 3]
+          explanation: Images first, then desired state, then the cluster takes over operations.
+      hints:
+        - Think about what happens when the single VM fails, and which components keep data.
+        - Stateless components can be copied freely; stateful ones need special care.
+        - Orchestrators provide self-healing, scaling, service discovery and rolling updates.
+      solution_notes: |
+        The single VM is a single point of failure. `web`, `api` and `worker` are stateless and can be
+        scaled; `postgres` is stateful. Rolling updates remove deploy downtime, and Services provide a stable
+        name for `api`. Migration: images → manifests → cluster → scale and roll out.

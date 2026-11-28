@@ -1,0 +1,9 @@
+id: kubernetes-foundations
+title: Kubernetes from Zero to Production
+description: >-
+  A hands-on path from containers to running real workloads on Kubernetes.
+  Every lesson pairs a short explanation with practice in a simulated
+  cluster, and every module ends with a challenge that is checked against
+  the cluster's actual state.
+level: Beginner → Advanced
+est_hours: 14
