@@ -1,6 +1,6 @@
 # Production: deployed by .github/workflows/deploy.yml, which writes .env from GitHub secrets/variables.
 # Local:
-#   docker compose up -d --build                    # app on http://127.0.0.1:8080 (dev defaults, no .env needed)
+#   docker compose up -d --build                    # app on http://<any host address>:8777 (dev defaults, no .env needed)
 #   docker compose up -d db                         # only Postgres on 127.0.0.1:5433 (for `go run` + `npm run dev`)
 #   docker compose --profile https up -d --build    # also serve the app over HTTPS at $DOMAIN (Caddy)
 name: kubelab
@@ -44,15 +44,15 @@ services:
         required: false
     environment:
       KUBELAB_DATABASE_URL: postgres://kubelab:${KUBELAB_DB_PASSWORD:-kubelab-dev-password}@db:5432/kubelab?sslmode=disable
-      KUBELAB_ADDR: ":8080"
+      KUBELAB_ADDR: ":8777"
       KUBELAB_STATIC_DIR: /app/web
       KUBELAB_ADMIN_EMAIL: ${KUBELAB_ADMIN_EMAIL:-admin@kubelab.local}
       KUBELAB_ADMIN_PASSWORD: ${KUBELAB_ADMIN_PASSWORD:-change-me-admin}
       KUBELAB_COOKIE_SECURE: ${KUBELAB_COOKIE_SECURE:-false}
       KUBELAB_ALLOWED_ORIGINS: ${KUBELAB_ALLOWED_ORIGINS:-http://localhost:5173}
     ports:
-      # Loopback only by default; reach it through Caddy (DOMAIN), an SSH tunnel, or set APP_BIND=0.0.0.0.
-      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8080}:8080"
+      # All interfaces by default (plain HTTP). Set APP_BIND=127.0.0.1 to keep it private behind Caddy/an SSH tunnel.
+      - "${APP_BIND:-0.0.0.0}:${APP_PORT:-8777}:8777"
     logging: *logging
 
   # Optional HTTPS reverse proxy with automatic Let's Encrypt certificates.

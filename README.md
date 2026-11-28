@@ -15,7 +15,7 @@ cluster's actual state. See [plan.md](plan.md) for the full product plan.
 docker compose up --build
 ```
 
-Open http://localhost:8080. Without a `.env` file the dev defaults apply, including the admin account
+Open http://localhost:8777 (the app listens on all interfaces, so http://<this machine's IP>:8777 works from other devices too). Without a `.env` file the dev defaults apply, including the admin account
 `admin@kubelab.local` / `change-me-admin`. To override them locally, `cp .env.example .env` and edit it.
 Production is configured entirely from GitHub — see [Deploy with GitHub Actions](#deploy-with-github-actions).
 
@@ -33,14 +33,14 @@ cd backend && KUBELAB_DATABASE_URL='postgres://kubelab:kubelab-dev-password@loca
 cd frontend && npm install && npm run dev
 ```
 
-The Vite dev server (http://localhost:5173) proxies `/api` to `http://localhost:8080` (override with `KUBELAB_API`).
+The Vite dev server (http://localhost:5173) proxies `/api` to `http://localhost:8777` (override with `KUBELAB_API`).
 
 ### Configuration
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `KUBELAB_DATABASE_URL` | — (required) | PostgreSQL connection string |
-| `KUBELAB_ADDR` | `:8080` | Listen address |
+| `KUBELAB_ADDR` | `:8777` | Listen address (all interfaces) |
 | `KUBELAB_STATIC_DIR` | — | Serve the built frontend from this directory |
 | `KUBELAB_ADMIN_EMAIL` / `KUBELAB_ADMIN_PASSWORD` | — | Create/promote the bootstrap admin at startup (password ≥ 10 chars) |
 | `KUBELAB_COOKIE_SECURE` | `false` | Mark the session cookie `Secure` (enable behind HTTPS) |
@@ -109,8 +109,8 @@ The output of the last command goes in `DEPLOY_KNOWN_HOSTS`.
 | --- | --- | --- |
 | `KUBELAB_ADMIN_EMAIL` | (required) | email you sign in with as admin (created or promoted on every start) |
 | `DOMAIN` | (none) | when set, Caddy serves the site at `https://DOMAIN` with Let's Encrypt and cookies are marked Secure (DNS must point at the server, ports 80/443 open) |
-| `APP_BIND` | `127.0.0.1` | address the plain-HTTP app listens on (`0.0.0.0` = public over plain HTTP, not recommended) |
-| `APP_PORT` | `8080` | port of the plain-HTTP app |
+| `APP_BIND` | `0.0.0.0` | address the plain-HTTP app listens on (`0.0.0.0` = all interfaces; `127.0.0.1` = only the server, e.g. when Caddy serves HTTPS) |
+| `APP_PORT` | `8777` | port of the plain-HTTP app |
 | `KUBELAB_SESSION_TTL` | `336h` | sign-in session lifetime |
 | `KUBELAB_LAB_TTL` | `72h` | idle lab lifetime |
 | `DEPLOY_PORT` | `22` | SSH port |
@@ -122,8 +122,8 @@ The deploy job uses the `production` environment; GitHub creates it on the first
 
 Push to `main`, or run the workflow from the Actions tab.
 
-**Opening the site** when `DOMAIN` is not set: it listens only on the server's `127.0.0.1:8080`. Use an SSH tunnel,
-`ssh -L 8080:127.0.0.1:8080 user@server`, then open http://localhost:8080.
+**Opening the site**: by default it listens on all interfaces, so open `http://<server ip>:8777` (allow the port in the firewall, e.g. `sudo ufw allow 8777/tcp`).
+This is plain HTTP — for real users set `DOMAIN` for HTTPS, and optionally `APP_BIND=127.0.0.1` so the site is only reachable through Caddy.
 
 **Common tasks on the server** (in `~/kubelab`)
 

@@ -36,7 +36,7 @@ func env(key, def string) string {
 // LoadConfig reads KUBELAB_* environment variables.
 func LoadConfig() (Config, error) {
 	c := Config{
-		Addr:          env("KUBELAB_ADDR", ":8080"),
+		Addr:          env("KUBELAB_ADDR", ":8777"),
 		DatabaseURL:   env("KUBELAB_DATABASE_URL", ""),
 		AdminEmail:    env("KUBELAB_ADMIN_EMAIL", ""),
 		AdminPassword: env("KUBELAB_ADMIN_PASSWORD", ""),

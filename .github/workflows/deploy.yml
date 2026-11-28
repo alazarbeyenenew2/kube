@@ -17,7 +17,7 @@
 #   DOMAIN                  when set, also starts Caddy (`--profile https`), serves https://DOMAIN and marks
 #                           cookies Secure (DNS must point at the server, ports 80/443 open)
 #   DEPLOY_PORT (22), DEPLOY_PATH (kubelab, relative to the user's home),
-#   APP_BIND (127.0.0.1), APP_PORT (8080)   where the plain-HTTP app is published on the server
+#   APP_BIND (0.0.0.0), APP_PORT (8777)   where the plain-HTTP app is published on the server (all interfaces by default)
 #   KUBELAB_SESSION_TTL (336h), KUBELAB_LAB_TTL (72h)
 #
 # Every runtime setting comes from here: the workflow writes the server's .env on each deploy and
@@ -160,8 +160,8 @@ jobs:
           KUBELAB_ADMIN_PASSWORD: ${{ secrets.KUBELAB_ADMIN_PASSWORD }}
           KUBELAB_SESSION_TTL: ${{ vars.KUBELAB_SESSION_TTL || '336h' }}
           KUBELAB_LAB_TTL: ${{ vars.KUBELAB_LAB_TTL || '72h' }}
-          APP_BIND: ${{ vars.APP_BIND || '127.0.0.1' }}
-          APP_PORT: ${{ vars.APP_PORT || '8080' }}
+          APP_BIND: ${{ vars.APP_BIND || '0.0.0.0' }}
+          APP_PORT: ${{ vars.APP_PORT || '8777' }}
         run: |
           umask 077
           mkdir -p deploy-env
@@ -222,9 +222,10 @@ jobs:
         run: |
           ssh deploy "cd '$DEPLOY_PATH' && docker compose ps"
           for i in $(seq 45); do
-            if ssh deploy "cd '$DEPLOY_PATH' && docker compose exec -T app wget -qO- http://127.0.0.1:8080/api/v1/health" 2>/dev/null | grep -q '"status":"ok"'; then
+            if ssh deploy "cd '$DEPLOY_PATH' && docker compose exec -T app wget -qO- http://127.0.0.1:8777/api/v1/health" 2>/dev/null | grep -q '"status":"ok"'; then
               echo "KubeLab is up and connected to the database."
               [ -n "$DOMAIN" ] && echo "Open https://$DOMAIN"
+              echo "Plain HTTP: http://$DEPLOY_HOST:${{ vars.APP_PORT || '8777' }} (if APP_BIND is 0.0.0.0)"
               exit 0
             fi
             sleep 2

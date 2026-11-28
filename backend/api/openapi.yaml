@@ -5,7 +5,7 @@ info:
   description: KubeLab REST API. Every route registered in internal/api/server.go is listed here; keep them in sync when adding routes. Request/response
     shapes are mirrored in frontend/src/types/api.ts.
 servers:
-- url: http://localhost:8080
+- url: http://localhost:8777
 paths:
   /api/v1/health:
     get:
