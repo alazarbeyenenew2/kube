@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import { Logo, SimBadge } from '../components/ui/ui'
+import { useInView, useTypedLines } from '../components/ui/motion'
 
 const path = [
   ['Container foundations', 'Images, runtimes and why orchestration exists'],
@@ -47,15 +48,7 @@ export function LandingPage() {
           </div>
           <p className="mt-4 text-sm text-ink-3">Beginner → Advanced · about 14 hours · for developers and sysadmins who know basic Linux and Docker.</p>
         </div>
-        <div className="overflow-hidden rounded-xl border border-line bg-[#060a14] shadow-2xl shadow-accent/5" aria-label="Example terminal session">
-          <div className="flex items-center gap-1.5 border-b border-line px-3 py-2">
-            <span className="h-2.5 w-2.5 rounded-full bg-bad/70" /><span className="h-2.5 w-2.5 rounded-full bg-warn/70" /><span className="h-2.5 w-2.5 rounded-full bg-ok/70" />
-            <span className="ml-2 font-mono text-[11px] text-ink-3">learner@kubelab</span>
-          </div>
-          <pre className="overflow-x-auto p-4 font-mono text-[12.5px] leading-relaxed">
-            {demo.map(([l, k], i) => <div key={i} className={k === 'ok' ? 'text-ok' : k === 'out' ? 'text-ink-2' : 'text-ink'}>{l}</div>)}
-          </pre>
-        </div>
+        <DemoTerminal />
       </section>
       <section className="mx-auto max-w-6xl px-5 pb-16">
         <h2 className="text-xl font-semibold">How it works</h2>
@@ -81,6 +74,36 @@ export function LandingPage() {
         </ol>
       </section>
       <footer className="border-t border-line py-6 text-center text-xs text-ink-3">KubeLab · The terminal talks to a simulated cluster — nothing you type runs on a real machine.</footer>
+    </div>
+  )
+}
+
+const demoLines = demo.map(([l, k]) => ({
+  text: l.startsWith('$ ') ? l.slice(2) : l,
+  typed: l.startsWith('$ '),
+  className: k === 'ok' ? 'text-ok' : k === 'out' ? 'text-ink-2' : 'text-ink',
+}))
+
+function DemoTerminal() {
+  const [ref, seen] = useInView<HTMLDivElement>()
+  const { shown, done, replay } = useTypedLines(demoLines, seen)
+  return (
+    <div ref={ref} className="kl-fade-up overflow-hidden rounded-xl border border-line bg-[#060a14] shadow-2xl shadow-accent/10" aria-label="Example terminal session">
+      <div className="flex items-center gap-1.5 border-b border-line px-3 py-2">
+        <span className="h-2.5 w-2.5 rounded-full bg-bad/70" /><span className="h-2.5 w-2.5 rounded-full bg-warn/70" /><span className="h-2.5 w-2.5 rounded-full bg-ok/70" />
+        <span className="ml-2 font-mono text-[11px] text-ink-3">learner@kubelab</span>
+        {done && <button onClick={replay} className="kl-fade ml-auto rounded px-1.5 text-[11px] text-ink-3 hover:text-ink">↻ Replay</button>}
+      </div>
+      <pre className="sr-only">{demo.map(([l]) => l).join('\n')}</pre>
+      <pre aria-hidden className="min-h-[190px] overflow-x-auto p-4 font-mono text-[12.5px] leading-relaxed">
+        {shown.map((l, i) => (
+          <div key={i} className={`${l.className} ${!l.typed ? 'kl-fade' : ''}`}>
+            {l.typed && <span className="text-accent">$ </span>}
+            <span className={l.caret && !done ? 'kl-caret' : ''}>{l.partial}</span>
+          </div>
+        ))}
+        {done && <div className="text-ink"><span className="text-accent">$ </span><span className="kl-caret" /></div>}
+      </pre>
     </div>
   )
 }

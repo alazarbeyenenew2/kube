@@ -56,3 +56,28 @@ body {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---- motion for diagrams and examples ------------------------------------------ */
+@keyframes kl-dash { to { stroke-dashoffset: -18; } }
+@keyframes kl-pulse { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(1.6); } }
+@keyframes kl-pop { 0% { opacity: 0; transform: scale(.6); } 70% { transform: scale(1.06); } 100% { opacity: 1; transform: scale(1); } }
+@keyframes kl-fade-up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes kl-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes kl-glow { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+@keyframes kl-blink { 50% { opacity: 0; } }
+@keyframes kl-shimmer { from { background-position: -200% 0; } to { background-position: 200% 0; } }
+
+.kl-flow { stroke-dasharray: 6 12; animation: kl-dash .9s linear infinite; }
+.kl-flow-slow { stroke-dasharray: 4 5; animation: kl-dash 1.8s linear infinite; }
+.kl-pulse { transform-box: fill-box; transform-origin: center; animation: kl-pulse 1.6s ease-out infinite; }
+.kl-pop { transform-box: fill-box; transform-origin: center; animation: kl-pop .45s cubic-bezier(.2,.8,.2,1) both; }
+.kl-fade-up { animation: kl-fade-up .45s ease-out both; }
+.kl-fade { animation: kl-fade .35s ease-out both; }
+.kl-glow { animation: kl-glow 1.4s ease-in-out infinite; }
+.kl-caret::after { content: '▋'; margin-left: 1px; color: var(--color-accent); animation: kl-blink 1s steps(1) infinite; }
+.kl-box rect { transition: fill .3s, stroke .3s, stroke-width .3s; }
+.kl-shimmer { background: linear-gradient(90deg, transparent, rgba(56,189,248,.08), transparent); background-size: 200% 100%; animation: kl-shimmer 2.2s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .kl-flow, .kl-flow-slow, .kl-glow, .kl-shimmer { animation: none !important; }
+  .kl-pulse { display: none; }
+}
