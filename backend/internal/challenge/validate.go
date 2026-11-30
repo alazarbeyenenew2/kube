@@ -120,6 +120,20 @@ func (r Requirement) Describe() string {
 		return fmt.Sprintf("Every Pod of StatefulSet `%s` has its own Bound PersistentVolumeClaim", r.Name)
 	case "service_headless":
 		return fmt.Sprintf("Service `%s` is headless (clusterIP: None)", r.Name)
+	case "quota_exists":
+		return fmt.Sprintf("A ResourceQuota named `%s` exists%s", r.Name, ns)
+	case "quota_hard":
+		return fmt.Sprintf("ResourceQuota `%s` limits %s to %s", r.Name, r.Key, r.Value)
+	case "limitrange_exists":
+		return fmt.Sprintf("A LimitRange named `%s` exists%s", r.Name, ns)
+	case "limitrange_default":
+		what := map[string]string{"default": "default limit", "defaultRequest": "default request", "min": "minimum", "max": "maximum"}[r.Key]
+		return fmt.Sprintf("LimitRange `%s` sets a container %s of %s=%s", r.Name, what, r.Resource, r.Value)
+	case "pod_qos":
+		return fmt.Sprintf("Pod `%s` has the QoS class %s", r.Name, r.Value)
+	}
+	if d := r.describeOps(ns); d != "" {
+		return d
 	}
 	return r.Type
 }
@@ -573,14 +587,62 @@ func check(r Requirement, c *sim.Cluster) (bool, string) {
 			return true, ""
 		}
 		return false, fmt.Sprintf("Service `%s` has the virtual IP %s. A headless Service sets `clusterIP: None` (it can't be changed later: delete and recreate it).", r.Name, s.Spec.ClusterIP)
+	case "quota_exists", "quota_hard":
+		q := c.Quota(ns, r.Name)
+		if q == nil {
+			return false, fmt.Sprintf("No ResourceQuota named `%s` in namespace `%s` (`kubectl get quota -n %s`).", r.Name, ns, ns)
+		}
+		if r.Type == "quota_hard" {
+			v, ok := q.Hard[r.Key]
+			if !ok {
+				return false, fmt.Sprintf("ResourceQuota `%s` doesn't limit `%s`.", r.Name, r.Key)
+			}
+			if !sim.SameQuantity(r.Key, v, r.Value) {
+				return false, fmt.Sprintf("ResourceQuota `%s` sets %s=%s, expected %s.", r.Name, r.Key, v, r.Value)
+			}
+		}
+		return true, ""
+	case "limitrange_exists", "limitrange_default":
+		lr := c.LimitRange(ns, r.Name)
+		if lr == nil {
+			return false, fmt.Sprintf("No LimitRange named `%s` in namespace `%s` (`kubectl get limitrange -n %s`).", r.Name, ns, ns)
+		}
+		if r.Type == "limitrange_default" {
+			for _, item := range lr.Limits {
+				if item.Type != "Container" {
+					continue
+				}
+				m := map[string]map[string]string{"default": item.Default, "defaultRequest": item.DefaultRequest, "min": item.Min, "max": item.Max}[r.Key]
+				if v, ok := m[r.Resource]; ok {
+					if sim.SameQuantity(r.Resource, v, r.Value) {
+						return true, ""
+					}
+					return false, fmt.Sprintf("LimitRange `%s` sets %s.%s=%s, expected %s.", r.Name, r.Key, r.Resource, v, r.Value)
+				}
+			}
+			return false, fmt.Sprintf("LimitRange `%s` has no Container `%s` value for %s.", r.Name, r.Key, r.Resource)
+		}
+		return true, ""
+	case "pod_qos":
+		p, fb := needPod()
+		if p == nil {
+			return false, fb
+		}
+		if q := sim.QOSClass(p); q != r.Value {
+			return false, fmt.Sprintf("Pod `%s` is %s, expected %s.", r.Name, q, r.Value)
+		}
+		return true, ""
 	case "no_unhealthy_pods":
 		for _, p := range c.PodsIn(ns) {
 			switch st := sim.PodDisplayStatus(p); st {
-			case "CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "Error", "Pending":
+			case "CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "Error", "Pending", "OOMKilled":
 				return false, fmt.Sprintf("Pod `%s` is `%s`.", p.Metadata.Name, st)
 			}
 		}
 		return true, ""
+	}
+	if ok, fb, handled := checkOps(r, c, ns); handled {
+		return ok, fb
 	}
 	return false, "unknown requirement type"
 }

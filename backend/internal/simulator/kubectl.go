@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -58,10 +59,14 @@ func (c *Cluster) Execute(line string) Result {
 	var out string
 	mutated := false
 	switch tokens[0] {
-	case "kubectl", "k":
+	case "kubectl", "k", "helm":
 		c.CommandCount++
 		before, _ := c.Snapshot()
-		out, err = c.kubectl(tokens[1:])
+		if tokens[0] == "helm" {
+			out, err = c.helm(tokens[1:])
+		} else {
+			out, err = c.kubectl(tokens[1:])
+		}
 		c.Reconcile()
 		after, _ := c.Snapshot()
 		// Time passes after each command: what you just observed is the
@@ -87,9 +92,15 @@ func (c *Cluster) Execute(line string) Result {
 		} else {
 			err = errf("cat: %s: No such file", tokens[1])
 		}
-	case "minikube", "kind", "helm", "docker", "kubeadm":
+	case "curl", "wget":
+		// The learner's own machine, outside the cluster: only public DNS,
+		// node IPs (NodePorts) and load balancer IPs are reachable.
+		c.CommandCount++
+		out, err = c.cmdCurl(tokens)
+		c.Advance()
+	case "minikube", "kind", "docker", "kubeadm":
 		err = errf("%s is not available in this lab. This is a simulated cluster that is already running — use kubectl.", tokens[0])
-	case "sudo", "rm", "curl", "wget", "ssh", "apt", "apt-get", "bash", "sh", "python", "python3":
+	case "sudo", "rm", "ssh", "apt", "apt-get", "bash", "sh", "python", "python3", "openssl", "nslookup", "dig", "ping":
 		err = errf("%s: command not available. This terminal only talks to the simulated cluster. To run a command inside a Pod, use: kubectl exec <pod> -- <command>", tokens[0])
 	default:
 		suggestion := ""
@@ -131,6 +142,12 @@ func (c *Cluster) requireNamespace(ns string) error {
 }
 
 func (c *Cluster) kubectl(tokens []string) (string, error) {
+	return c.kubectlAs(tokens, nil)
+}
+
+// kubectlAs runs kubectl as a given identity (nil: the learner, a cluster
+// admin). --as switches identity, like impersonation in real kubectl.
+func (c *Cluster) kubectlAs(tokens []string, actor *UserInfo) (string, error) {
 	if len(tokens) == 0 {
 		return kubectlUsage, nil
 	}
@@ -138,6 +155,22 @@ func (c *Cluster) kubectl(tokens []string) (string, error) {
 	a, err := ParseArgs(tokens[1:])
 	if err != nil {
 		return "", errf("error: %v", err)
+	}
+	if as := a.Get("as"); as != "" {
+		if actor != nil {
+			// Impersonating needs the "impersonate" verb, which Pods don't have.
+			return "", forbidden(*actor, "impersonate", "users", "", as)
+		}
+		u := userFor(as, a.Flags["as-group"])
+		actor = &u
+	} else if a.Has("as-group") {
+		return "", errf("error: requesting groups without impersonating a user (--as) is not allowed")
+	}
+	if verb == "auth" {
+		return c.cmdAuth(a, actor)
+	}
+	if err := c.authorizeCommand(actor, verb, a); err != nil {
+		return "", err
 	}
 	if a.Bools["help"] {
 		if h, ok := verbHelp[verb]; ok {
@@ -188,10 +221,14 @@ func (c *Cluster) kubectl(tokens []string) (string, error) {
 	case "cluster-info":
 		return "Kubernetes control plane is running at https://172.18.0.2:6443\nCoreDNS is running at https://172.18.0.2:6443/api/v1/namespaces/kube-system/services/kube-dns:dns/proxy\n\n(simulated cluster — no real API server is contacted)", nil
 	case "top":
-		return "", errf("error: Metrics API not available\n(The simulated cluster has no metrics-server yet; resource metrics arrive in the autoscaling module.)")
+		return c.cmdTop(a)
+	case "autoscale":
+		return c.cmdAutoscale(a)
+	case "cordon", "uncordon", "drain":
+		return c.cmdCordon(verb, a)
 	case "edit":
 		return "", errf("error: interactive editing is not supported in the simulator.\nTip: open the YAML editor tab, write the manifest, save it, then run: kubectl apply -f <file>")
-	case "port-forward", "proxy", "attach", "cp", "auth", "certificate", "drain", "cordon", "uncordon", "taint", "patch", "replace", "wait", "debug", "autoscale", "kustomize", "plugin", "diff":
+	case "port-forward", "proxy", "attach", "cp", "certificate", "taint", "patch", "replace", "wait", "debug", "kustomize", "plugin", "diff":
 		return "", errf("error: 'kubectl %s' is not supported by this educational simulator yet.\nType 'help' to see supported commands.", verb)
 	default:
 		return "", errf("error: unknown command %q for \"kubectl\"\nRun 'kubectl --help' or type 'help' for usage.", verb)
@@ -233,7 +270,7 @@ func (c *Cluster) cmdGet(a *Args) (string, error) {
 	}
 	if res == "all" {
 		sections := []string{}
-		for _, r := range []string{"pods", "services", "deployments", "replicasets", "statefulsets"} {
+		for _, r := range []string{"pods", "services", "deployments", "replicasets", "statefulsets", "horizontalpodautoscalers"} {
 			out, _, err := c.listResource(r, ns, all, nil, output, a, sel, true)
 			if err != nil {
 				return "", err
@@ -285,6 +322,16 @@ func (c *Cluster) listResource(res, ns string, all bool, names []string, output 
 	switch res {
 	case "persistentvolumeclaims", "persistentvolumes", "storageclasses":
 		headers, wideHeaders, rows = c.storageRows(res, nsFilter)
+	case "resourcequotas", "limitranges":
+		headers, rows = c.admissionRows(res, nsFilter)
+	case "horizontalpodautoscalers":
+		headers, rows = c.hpaRows(nsFilter)
+	case "ingresses", "ingressclasses":
+		headers, rows = c.ingressRows(res, nsFilter)
+	case "networkpolicies":
+		headers, rows = c.netpolRows(nsFilter)
+	case "serviceaccounts", "roles", "clusterroles", "rolebindings", "clusterrolebindings":
+		headers, wideHeaders, rows = c.rbacRows(res, nsFilter)
 	case "statefulsets":
 		headers = []string{"NAME", "READY", "AGE"}
 		wideHeaders = []string{"CONTAINERS", "IMAGES"}
@@ -367,7 +414,7 @@ func (c *Cluster) listResource(res, ns string, all bool, names []string, output 
 		headers = []string{"NAME", "STATUS", "AGE"}
 		for _, k := range sortedKeys(c.Namespaces) {
 			n := c.Namespaces[k]
-			rows = append(rows, row{"", n.Metadata.Name, []string{n.Metadata.Name, "Active", c.age(n.Metadata.CreationTimestamp)}, nil, map[string]string{"kubernetes.io/metadata.name": n.Metadata.Name}, c.NamespaceManifest(n)})
+			rows = append(rows, row{"", n.Metadata.Name, []string{n.Metadata.Name, "Active", c.age(n.Metadata.CreationTimestamp)}, nil, c.namespaceLabels(n.Metadata.Name), c.NamespaceManifest(n)})
 		}
 		all = false
 	case "nodes":
@@ -425,6 +472,15 @@ func (c *Cluster) listResource(res, ns string, all bool, names []string, output 
 			}
 		}
 		rows = filtered
+	}
+	if fs := a.Get("field-selector"); fs != "" {
+		var err error
+		if rows, err = filterFields(res, rows, fs); err != nil {
+			return "", 0, err
+		}
+	}
+	if sb := a.Get("sort-by"); sb != "" {
+		sortRows(res, rows, sb)
 	}
 	if len(rows) == 0 {
 		if prefixed {
@@ -610,13 +666,41 @@ func (c *Cluster) cmdLogs(a *Args) (string, error) {
 		}
 	}
 	info, _ := LookupImage(ctr.Image)
+	var lines []string
+	if a.Bools["previous"] {
+		if cs.RestartCount == 0 {
+			return "", errf("Error from server (BadRequest): previous terminated container %q in pod %q not found", ctr.Name, p.Metadata.Name)
+		}
+		lines = cs.PreviousLogs
+		if len(lines) == 0 && info != nil {
+			lines = c.containerLogs(p, idx, info)
+		}
+	} else if info != nil {
+		lines = c.containerLogs(p, idx, info)
+	}
+	if n, _ := a.Int("tail", -1); n >= 0 && n < len(lines) {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.TrimRight(prefix+strings.Join(lines, "\n"), "\n"), nil
+}
+
+// containerLogs is what the current instance of a container has written.
+func (c *Cluster) containerLogs(p *Pod, idx int, info *ImageInfo) []string {
+	ctr := &p.Spec.Containers[idx]
+	cs := p.Status.ContainerStatuses[idx]
 	lines := []string{}
-	if info != nil && info.Logs != nil {
+	switch {
+	case info.LogsFor != nil:
+		lines = info.LogsFor(c, p, ctr)
+	case info.Logs != nil:
 		lines = info.Logs(p, ctr)
 	}
-	if cs.Message != "" && (cs.Reason == "CrashLoopBackOff" || cs.Reason == "Error") && !strings.Contains(cs.Message, "exited with code 0") {
+	if cs.Message != "" && (cs.Reason == "CrashLoopBackOff" || cs.Reason == "Error") && cs.LastState != "OOMKilled" && !cs.ProbeLoop && !strings.Contains(cs.Message, "exited with code 0") && crashesOnStart(ctr) == "" {
+		if info.LogsFor != nil && len(lines) > 1 {
+			lines = lines[:1] // it never got past start-up
+		}
 		lines = append(lines, "FATAL: "+cs.Message, "exiting with status 1")
-		if info != nil && info.Repo == "postgres" {
+		if info.Repo == "postgres" {
 			lines = []string{
 				"Error: Database is uninitialized and superuser password is not specified.",
 				"       You must specify POSTGRES_PASSWORD to a non-empty value for the",
@@ -624,10 +708,11 @@ func (c *Cluster) cmdLogs(a *Args) (string, error) {
 			}
 		}
 	}
-	if n, _ := a.Int("tail", -1); n >= 0 && n < len(lines) {
-		lines = lines[len(lines)-n:]
+	if info.StartupSeconds > 0 && cs.State == "running" && !containerUp(cs, info, c.Tick) && len(lines) > 1 {
+		// A slow starter hasn't got past its first lines yet.
+		lines = lines[:1]
 	}
-	return strings.TrimRight(prefix+strings.Join(lines, "\n"), "\n"), nil
+	return lines
 }
 
 func (c *Cluster) podsForDeployment(d *Deployment) []*Pod {
@@ -676,3 +761,126 @@ func (c *Cluster) cmdConfig(a *Args) (string, error) {
 }
 
 var errUnsupported = errors.New("unsupported")
+
+// fieldValue reads a field-selector field from a rendered object.
+func fieldValue(res string, obj map[string]any, field string) (string, bool) {
+	if res == "events" {
+		switch field {
+		case "type", "reason", "message":
+		case "involvedObject.name":
+			field = "name"
+		case "involvedObject.kind":
+			field = "kind"
+		case "involvedObject.namespace", "metadata.namespace":
+			field = "namespace"
+		default:
+			return "", false
+		}
+		v, ok := obj[field]
+		return fmt.Sprint(v), ok
+	}
+	allowed := map[string]bool{"metadata.name": true, "metadata.namespace": true}
+	switch res {
+	case "pods":
+		allowed["status.phase"], allowed["spec.nodeName"], allowed["spec.restartPolicy"], allowed["spec.serviceAccountName"] = true, true, true, true
+	case "secrets":
+		allowed["type"] = true
+	case "services":
+		allowed["spec.type"], allowed["spec.clusterIP"] = true, true
+	case "nodes":
+		allowed["spec.unschedulable"] = true
+	}
+	if !allowed[field] {
+		return "", false
+	}
+	var cur any = obj
+	for _, part := range strings.Split(field, ".") {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return "", true
+		}
+		cur = m[part]
+	}
+	if cur == nil {
+		if field == "spec.unschedulable" {
+			return "false", true
+		}
+		return "", true
+	}
+	return fmt.Sprint(cur), true
+}
+
+func filterFields(res string, rows []row, fs string) ([]row, error) {
+	type cond struct {
+		field, value string
+		neg          bool
+	}
+	conds := []cond{}
+	for _, part := range strings.Split(fs, ",") {
+		if k, v, ok := strings.Cut(part, "!="); ok {
+			conds = append(conds, cond{strings.TrimSpace(k), strings.TrimSpace(v), true})
+		} else if k, v, ok := strings.Cut(part, "=="); ok {
+			conds = append(conds, cond{strings.TrimSpace(k), strings.TrimSpace(v), false})
+		} else if k, v, ok := strings.Cut(part, "="); ok {
+			conds = append(conds, cond{strings.TrimSpace(k), strings.TrimSpace(v), false})
+		} else {
+			return nil, errf("error: invalid field selector %q (expected field=value or field!=value)", part)
+		}
+	}
+	out := []row{}
+	for _, r := range rows {
+		keep := true
+		for _, cd := range conds {
+			v, ok := fieldValue(res, r.obj, cd.field)
+			if !ok {
+				return nil, errf("Error from server (BadRequest): Unable to find %q that match label selector \"\", field selector %q: field label not supported: %s", res, fs, cd.field)
+			}
+			if (v == cd.value) == cd.neg {
+				keep = false
+			}
+		}
+		if keep {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// sortRows implements --sort-by with a JSONPath such as .metadata.name.
+func sortRows(res string, rows []row, expr string) {
+	expr = strings.Trim(expr, "{}")
+	if res == "events" {
+		switch expr {
+		case ".lastTimestamp", ".firstTimestamp", ".metadata.creationTimestamp", ".eventTime":
+			expr = ".tick"
+		case ".count":
+		default:
+			expr = "." + strings.TrimPrefix(strings.TrimPrefix(expr, ".involvedObject"), ".")
+		}
+	}
+	keys := make([]string, len(rows))
+	for i, r := range rows {
+		v, err := jsonPath("{"+expr+"}", r.obj)
+		if err == nil {
+			keys[i] = v
+		}
+	}
+	idx := make([]int, len(rows))
+	for i := range idx {
+		idx[i] = i
+	}
+	less := func(a, b string) bool {
+		fa, ea := strconv.ParseFloat(a, 64)
+		fb, eb := strconv.ParseFloat(b, 64)
+		if ea == nil && eb == nil {
+			return fa < fb
+		}
+		return a < b
+	}
+	sort.SliceStable(idx, func(i, j int) bool { return less(keys[idx[i]], keys[idx[j]]) })
+	sorted := make([]row, len(rows))
+	for i, k := range idx {
+		sorted[i] = rows[k]
+	}
+	copy(rows, sorted)
+}

@@ -1,14 +1,727 @@
 id: m8-health
 title: Health checks and autoscaling
 goal: Keep applications healthy and responsive under changing load.
-summary: Liveness, readiness and startup probes, plus Horizontal Pod Autoscaling.
-coming_soon: true
-planned:
-  - "Liveness probes"
-  - "Readiness probes"
-  - "Startup probes"
-  - "Horizontal Pod Autoscaler"
-  - "Metrics and scaling behaviour"
-  - "Challenge: add probes and autoscaling to an API"
-lessons: []
-challenges: []
+summary: Liveness, readiness and startup probes, the metrics pipeline, and Horizontal Pod Autoscaling.
+coming_soon: false
+planned: []
+lessons:
+  - id: liveness-probes
+    title: Liveness probes
+    est_minutes: 14
+    body:
+      summary: Let the kubelet notice a stuck process and restart it.
+      objectives:
+        - Explain what a liveness probe checks and what happens when it fails
+        - Write httpGet, tcpSocket and exec probes
+        - Read probe failures in events and the restart count
+      lab_template: probes-liveness
+      sections:
+        - type: markdown
+          title: Running is not the same as working
+          content: |
+            Kubernetes restarts a container when its **process exits**. But a process can stay alive while
+            being useless: deadlocked, stuck in an infinite loop, out of file handles. From the outside it
+            still looks `Running`.
+
+            A **liveness probe** is a check the **kubelet** (the agent on each node) runs against the
+            container on a schedule. When it fails `failureThreshold` times in a row, the kubelet **kills the
+            container and starts it again**, exactly as if it had crashed. The Pod stays the same Pod: same
+            name, same IP, same node; only the `RESTARTS` counter goes up.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            sequenceDiagram
+              participant K as kubelet
+              participant C as container
+              loop every periodSeconds
+                K->>C: probe (HTTP GET, TCP connect or command)
+                C-->>K: success / failure
+              end
+              Note over K,C: failureThreshold failures in a row
+              K->>C: kill and restart (RESTARTS + 1)
+        - type: markdown
+          title: Three kinds of check
+          content: |
+            | Handler | Passes when | Good for |
+            |---|---|---|
+            | `httpGet` | the response status is 200–399 | web servers and APIs (`/healthz`) |
+            | `tcpSocket` | the port accepts a connection | databases, caches, anything that isn't HTTP |
+            | `exec` | a command inside the container exits with 0 | apps that report health through a file or a CLI |
+
+            And the timing knobs, with their defaults:
+
+            | Field | Default | Meaning |
+            |---|---|---|
+            | `initialDelaySeconds` | 0 | wait before the first probe |
+            | `periodSeconds` | 10 | how often to probe |
+            | `timeoutSeconds` | 1 | how long one probe may take |
+            | `failureThreshold` | 3 | consecutive failures before the kubelet acts |
+        - type: code
+          language: yaml
+          title: liveness.yaml (in your lab)
+          content: |
+            apiVersion: v1
+            kind: Pod
+            metadata:
+              name: liveness
+            spec:
+              containers:
+                - name: app
+                  image: busybox
+                  # Creates /tmp/healthy when the container starts, then keeps running.
+                  args: ["sh", "-c", "touch /tmp/healthy && sleep 3600"]
+                  livenessProbe:
+                    exec:
+                      command: ["cat", "/tmp/healthy"]
+                    periodSeconds: 5
+                    failureThreshold: 3
+        - type: terminal_exercise
+          id: apply-liveness
+          title: "Practice: a Pod with a liveness probe"
+          instructions: |
+            Apply `liveness.yaml`. The container creates `/tmp/healthy` when it starts, and the probe checks
+            that the file is there. `describe` shows the probe's settings under *Liveness*.
+          commands:
+            - kubectl apply -f liveness.yaml
+            - kubectl get pod liveness
+            - kubectl describe pod liveness
+          checks:
+            - type: pod_ready
+              name: liveness
+        - type: terminal_exercise
+          id: break-liveness
+          title: "Practice: make it fail, watch it heal"
+          instructions: |
+            Delete the file the probe looks for. After three failed probes the kubelet restarts the container.
+            The restart starts from a clean container filesystem, the start-up command recreates the file, and
+            the probe passes again. Watch `RESTARTS` go up and read the `Unhealthy` and `Killing` events.
+          commands:
+            - kubectl exec liveness -- rm /tmp/healthy
+            - kubectl get pod liveness
+            - kubectl get pod liveness
+            - kubectl describe pod liveness
+          checks:
+            - type: pod_restarts_min
+              name: liveness
+              min: 1
+            - type: pod_ready
+              name: liveness
+        - type: code
+          language: yaml
+          title: The usual shape for a web service
+          content: |
+            apiVersion: v1
+            kind: Pod
+            metadata:
+              name: web
+            spec:
+              containers:
+                - name: web
+                  image: nginx
+                  livenessProbe:
+                    httpGet:
+                      path: /
+                      port: 80
+                    initialDelaySeconds: 5
+                    periodSeconds: 10
+        - type: callout
+          variant: warning
+          title: A liveness probe can make things worse
+          content: |
+            A restart only helps if the process is broken **and** a fresh start fixes it. Keep the liveness
+            check cheap and **local**: "is my process responsive?". Never make it depend on a database or
+            another service. If the database goes down, every replica would fail liveness and get restarted
+            in a loop, turning a partial outage into a full one.
+        - type: callout
+          variant: limitation
+          title: Simulator note
+          content: |
+            One command in the terminal moves the cluster about 10 seconds forward, so probe timings in
+            seconds translate into a predictable number of commands.
+      knowledge_check:
+        - id: q-action
+          kind: single
+          prompt: A container's liveness probe fails `failureThreshold` times in a row. What happens?
+          options:
+            - The Pod is deleted and a new Pod with a new name is created
+            - The kubelet restarts the container inside the same Pod
+            - The Pod is removed from its Service's endpoints but keeps running
+            - Nothing; probes only produce events
+          answer: [1]
+        - id: q-handler
+          kind: match
+          prompt: Which probe handler fits each application?
+          slots: ["An HTTP API with a /healthz endpoint", "Redis on port 6379", "A batch app that touches a heartbeat file"]
+          options: ["httpGet", "tcpSocket", "exec"]
+          matches:
+            "An HTTP API with a /healthz endpoint": httpGet
+            "Redis on port 6379": tcpSocket
+            "A batch app that touches a heartbeat file": exec
+        - id: q-dependency
+          kind: single
+          prompt: Why shouldn't a liveness probe check the database the app uses?
+          options:
+            - Probes can't open network connections
+            - A database outage would restart every replica over and over, without fixing anything
+            - Liveness probes only support tcpSocket
+          answer: [1]
+
+  - id: readiness-probes
+    title: Readiness probes
+    est_minutes: 14
+    body:
+      summary: Send traffic only to Pods that can serve it, and understand Running but not Ready.
+      objectives:
+        - Explain how readiness controls Service endpoints
+        - Explain why a Pod can be Running but not Ready
+        - Fix a Deployment whose Pods are not Ready because of a missing dependency
+      lab_template: orders-readiness
+      sections:
+        - type: markdown
+          title: Ready means "send me traffic"
+          content: |
+            A **readiness probe** has the same shape as a liveness probe but a different consequence. When it
+            fails, the kubelet does **not** restart anything. Instead the Pod is marked **not Ready**, and the
+            endpoints controller **removes it from every Service** that selects it. When the probe passes
+            again, the Pod goes back in.
+
+            Typical reasons a healthy process is not ready: it's still loading data, it's warming a cache, or a
+            dependency it needs (a database, another API) is unreachable. In all these cases restarting
+            would not help, but sending it requests would fail.
+
+            Without a readiness probe, a container counts as Ready **as soon as it starts**, even if the app
+            inside isn't listening yet.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart LR
+              S["Service orders"] --> P1["Pod A: Ready"]
+              S -. "removed from endpoints" .-> P2["Pod B: Running, not Ready"]
+              P2 -- "/ready → 503" --> DB[("orders-db unreachable")]
+        - type: markdown
+          title: Running but not Ready
+          content: |
+            The `STATUS` column shows the container's state (`Running`); the `READY` column (`0/1`) shows
+            readiness. A Pod that's `Running` with `0/1` ready has a process that's up but a readiness probe that
+            fails. `kubectl describe pod` lists the failures as `Unhealthy` events with the HTTP status or
+            error, and `kubectl get endpoints` shows the Service has no addresses for it.
+
+            The `orders` API in this lab exposes two endpoints:
+
+            - `/healthz` always answers 200 while the process works. It's the **liveness** endpoint.
+            - `/ready` answers 503 while the database `orders-db` is unreachable. It's the **readiness** endpoint.
+        - type: terminal_exercise
+          id: observe-not-ready
+          title: "Look: Running, but 0/1"
+          optional: true
+          instructions: |
+            Both `orders` Pods are Running but not Ready. Find the evidence: the READY column, the probe
+            failures in the events, the empty endpoints, and what the app itself logs.
+          commands:
+            - kubectl get pods
+            - kubectl describe pod <an-orders-pod>
+            - kubectl get endpoints orders
+            - kubectl logs deployment/orders
+        - type: terminal_exercise
+          id: fix-dependency
+          title: "Practice: give it its database"
+          instructions: |
+            `orders-db.yaml` contains the missing database and its Service. Apply it. Within a few probe
+            periods the readiness probes pass, the Pods become Ready **without restarting**, and the Service
+            gets its endpoints back.
+          commands:
+            - kubectl apply -f orders-db.yaml
+            - kubectl get pods
+            - kubectl get endpoints orders
+          checks:
+            - type: deployment_healthy
+              name: orders
+            - type: service_endpoints
+              name: orders
+              expected: 2
+        - type: callout
+          variant: tip
+          title: Readiness also protects rolling updates
+          content: |
+            A Deployment's rolling update waits for new Pods to become **available** (Ready) before it
+            removes old ones. A good readiness probe means a broken release stops halfway instead of
+            replacing every working Pod.
+      knowledge_check:
+        - id: q-readiness-effect
+          kind: single
+          prompt: A readiness probe starts failing on one of three replicas. What happens?
+          options:
+            - The container is restarted
+            - The Pod is removed from the Service's endpoints and gets no new requests until the probe passes
+            - The Deployment creates a fourth replica
+          answer: [1]
+        - id: q-running-not-ready
+          kind: multi
+          prompt: Which situations can leave a Pod Running but not Ready? (select all that apply)
+          options:
+            - The readiness probe checks a path the app doesn't serve
+            - A dependency the readiness endpoint checks is unreachable
+            - The image doesn't exist
+            - The app is still warming up and its readiness probe fails until it's done
+          answer: [0, 1, 3]
+          explanation: A missing image means the container never starts (ImagePullBackOff), so it isn't Running.
+        - id: q-match-probe
+          kind: match
+          prompt: Which probe should use which endpoint of the orders API?
+          slots: ["livenessProbe", "readinessProbe"]
+          options: ["/healthz (process is responsive)", "/ready (database reachable)"]
+          matches:
+            "livenessProbe": "/healthz (process is responsive)"
+            "readinessProbe": "/ready (database reachable)"
+
+  - id: startup-probes
+    title: Startup probes
+    est_minutes: 12
+    body:
+      summary: Protect slow-starting applications from their own liveness probe.
+      objectives:
+        - Recognise a liveness probe that kills an app before it finishes starting
+        - Add a startup probe sized to the app's start-up time
+      lab_template: slow-start
+      sections:
+        - type: markdown
+          title: The slow-start trap
+          content: |
+            Some applications need a long time before they accept connections: they load caches, run
+            migrations or start a JVM. With a liveness probe on defaults (first check right away, every 10s,
+            3 failures) the kubelet gives up after about **20 seconds**. If the app needs 60, it's killed before
+            it ever answers, restarted, killed again: `CrashLoopBackOff`, though nothing is wrong with the app.
+
+            Raising `initialDelaySeconds` works, but it also delays failure detection on every restart. The
+            purpose-built fix is a **startup probe**:
+
+            - While the startup probe hasn't succeeded yet, the kubelet runs **only** the startup probe.
+              Liveness and readiness wait.
+            - The app gets `failureThreshold × periodSeconds` to start. After the first success the startup
+              probe never runs again, and the normal liveness probe takes over.
+        - type: code
+          language: yaml
+          title: Give the app up to 120 seconds to start
+          content: |
+            apiVersion: v1
+            kind: Pod
+            metadata:
+              name: slow
+            spec:
+              containers:
+                - name: api
+                  image: kubelab/slow-api:1.0
+                  startupProbe:
+                    httpGet:
+                      path: /healthz
+                      port: 8080
+                    periodSeconds: 10
+                    failureThreshold: 12     # 12 × 10s = up to 120s to start
+                  livenessProbe:
+                    httpGet:
+                      path: /healthz
+                      port: 8080
+        - type: terminal_exercise
+          id: see-the-trap
+          title: "Look: killed while starting"
+          optional: true
+          instructions: |
+            `slow-api` needs about 60 seconds to warm its cache. Watch its restart count climb, then read the
+            events and the logs of the previous (killed) container: it never got past warming up.
+          commands:
+            - kubectl get pods
+            - kubectl describe pod <the-slow-api-pod>
+            - kubectl logs deployment/slow-api --previous
+        - type: terminal_exercise
+          id: add-startup-probe
+          title: "Practice: add a startup probe"
+          instructions: |
+            Open `slow-api.yaml` in the YAML editor and add a `startupProbe` to the container: an `httpGet`
+            on `/healthz`, port `8080`, with a budget comfortably above 60 seconds. Keep the liveness probe.
+            Apply it and wait for the rollout.
+          commands:
+            - kubectl apply -f slow-api.yaml
+            - kubectl rollout status deployment/slow-api
+            - kubectl get pods
+          checks:
+            - type: deployment_probe
+              name: slow-api
+              key: startup
+            - type: deployment_probe
+              name: slow-api
+              key: liveness
+            - type: deployment_healthy
+              name: slow-api
+        - type: callout
+          variant: info
+          title: Which probes do I need?
+          content: |
+            Most web services want a **readiness** probe (always) and a **liveness** probe (usually). Add a
+            **startup** probe only when start-up takes longer than the liveness probe tolerates. `describe pod`
+            shows `Started: false` while a startup probe is still running.
+      knowledge_check:
+        - id: q-startup-budget
+          kind: single
+          prompt: "A startup probe has periodSeconds: 5 and failureThreshold: 30. How long may the app take to start?"
+          options: ["5 seconds", "30 seconds", "150 seconds", "Forever"]
+          answer: [2]
+        - id: q-startup-while
+          kind: single
+          prompt: While a startup probe hasn't succeeded yet, what does the kubelet do with the liveness probe?
+          options:
+            - Runs it as usual
+            - Doesn't run it; liveness and readiness start after the startup probe succeeds
+            - Runs it but ignores failures
+          answer: [1]
+
+  - id: horizontal-pod-autoscaler
+    title: Horizontal Pod Autoscaler
+    est_minutes: 20
+    body:
+      summary: Scale replicas automatically from CPU usage, and understand why requests matter.
+      objectives:
+        - Explain the metrics pipeline (metrics-server → HPA → Deployment)
+        - Create an autoscaler and read its targets and conditions
+        - Explain why an HPA can't compute utilization without requests
+        - Predict scale-up and scale-down behaviour
+      lab_template: hpa-web
+      sections:
+        - type: markdown
+          title: Metrics, then decisions
+          content: |
+            Autoscaling is a loop of three parts:
+
+            1. **metrics-server** collects CPU and memory usage from every kubelet. It's what `kubectl top`
+               reads. It keeps only the latest numbers, not history (that's Prometheus' job, later).
+            2. The **HorizontalPodAutoscaler** controller checks every 15 seconds: it averages the target Pods'
+               usage, compares it with the target and computes a replica count.
+            3. It writes that count to the Deployment's `spec.replicas`, and the Deployment does the rest.
+
+            The formula is simple:
+
+            `desiredReplicas = ceil(currentReplicas × currentUtilization / targetUtilization)`
+
+            For CPU, **utilization is a percentage of the request**. A Pod requesting `100m` and using `80m` is at
+            80%. With no request there is no 100%, so the HPA can't compute anything and reports `<unknown>`.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart LR
+              K["kubelets"] --> M["metrics-server"]
+              M --> H["HorizontalPodAutoscaler<br/>target: 50% of request"]
+              H -- "spec.replicas" --> D["Deployment web"]
+              D --> P["Pods"]
+        - type: code
+          language: yaml
+          title: The same autoscaler as a manifest
+          content: |
+            apiVersion: autoscaling/v2
+            kind: HorizontalPodAutoscaler
+            metadata:
+              name: web
+            spec:
+              scaleTargetRef:
+                apiVersion: apps/v1
+                kind: Deployment
+                name: web
+              minReplicas: 2
+              maxReplicas: 8
+              metrics:
+                - type: Resource
+                  resource:
+                    name: cpu
+                    target:
+                      type: Utilization
+                      averageUtilization: 50
+        - type: terminal_exercise
+          id: create-hpa
+          title: "Practice: create an autoscaler"
+          instructions: |
+            Create an HPA for `web`: between 2 and 8 replicas, targeting 50% CPU. Then look at it. The
+            `TARGETS` column says `<unknown>`: describe it to find out why.
+          commands:
+            - kubectl autoscale deployment web --min=2 --max=8 --cpu-percent=50
+            - kubectl get hpa
+            - kubectl describe hpa web
+          checks:
+            - type: hpa_config
+              name: web
+              deployment: web
+              min: 2
+              expected: 8
+              value: "50"
+        - type: terminal_exercise
+          id: add-requests
+          title: "Practice: give it something to measure against"
+          instructions: |
+            The HPA reports `missing request for cpu`. Give the container a CPU request of `100m` (and a limit
+            of `500m`). Once the new Pods run, the target shows a real percentage.
+          commands:
+            - kubectl set resources deployment/web --requests=cpu=100m --limits=cpu=500m
+            - kubectl rollout status deployment/web
+            - kubectl get hpa
+            - kubectl top pods
+          checks:
+            - type: deployment_resources
+              name: web
+              resource: cpu
+        - type: terminal_exercise
+          id: generate-load
+          title: "Practice: send traffic and watch it scale"
+          instructions: |
+            Start a load generator that sends a steady stream of requests to the `web` Service. CPU use per
+            Pod jumps, the HPA scales out, and the load spreads over more Pods. Re-run `get hpa` a few times
+            and follow the `SuccessfulRescale` events.
+          commands:
+            - kubectl run load --image=kubelab/load-generator:1.0 -- http://web
+            - kubectl get hpa
+            - kubectl top pods
+            - kubectl get hpa
+            - kubectl describe hpa web
+          checks:
+            - type: hpa_scaled
+              name: web
+              min: 4
+        - type: terminal_exercise
+          id: scale-down
+          title: "Try it: stop the load"
+          optional: true
+          instructions: |
+            Delete the load generator. The HPA doesn't scale down at once: it waits for a **stabilization
+            window** so a short dip doesn't remove capacity that's needed a moment later. Then it shrinks back
+            to `minReplicas`.
+          commands:
+            - kubectl delete pod load
+            - kubectl get hpa
+            - kubectl get hpa
+            - kubectl get hpa
+        - type: markdown
+          title: Scaling behaviour
+          content: |
+            - **Scale up fast, scale down slowly.** Increases happen as soon as the metric is above target;
+              decreases wait for the scale-down stabilization window (5 minutes by default, set with
+              `spec.behavior.scaleDown.stabilizationWindowSeconds`).
+            - **Tolerance.** Within ±10% of the target nothing changes, so the replica count doesn't flap.
+            - **Bounds win.** The result is always clamped to `minReplicas`..`maxReplicas`; `describe` says
+              `ScalingLimited` when it hits a bound.
+            - **Requests decide everything.** A larger request means a lower percentage for the same work and
+              fewer replicas, and it also changes how many Pods fit on a node.
+            - **Don't fight it.** Once an HPA manages a Deployment, leave `replicas` out of the Deployment
+              manifest; otherwise every `kubectl apply` resets the count.
+        - type: callout
+          variant: limitation
+          title: Simulator note
+          content: |
+            The load generator adds a fixed 500m of CPU work, shared evenly by the ready Pods behind the
+            Service, so scaling is reproducible. The scale-down window is shortened to about three commands.
+      knowledge_check:
+        - id: q-formula
+          kind: single
+          prompt: "4 replicas average 90% CPU utilization against a 60% target. How many replicas does the HPA want?"
+          options: ["4", "5", "6", "9"]
+          answer: [2]
+          explanation: ceil(4 × 90 / 60) = 6.
+        - id: q-unknown
+          kind: single
+          prompt: "`kubectl get hpa` shows `cpu: <unknown>/50%` and describe says `missing request for cpu`. What's the fix?"
+          options:
+            - Install a newer HPA version
+            - Set a CPU request on the target's containers
+            - Raise maxReplicas
+            - Add a liveness probe
+          answer: [1]
+        - id: q-order
+          kind: order
+          prompt: Put the autoscaling loop in order.
+          options: ["kubelet reports container usage", "metrics-server aggregates it", "the HPA computes desired replicas", "the Deployment creates or removes Pods"]
+          answer: [0, 1, 2, 3]
+
+challenges:
+  - id: probe-the-api
+    title: Health checks for the orders API
+    definition:
+      kind: lab
+      summary: Add a readiness and a liveness probe to an API, each on the right endpoint.
+      description: |
+        The `api` Deployment runs `kubelab/orders-api:1.0` without any probes, so its Service keeps sending
+        requests to Pods whose database connection is broken, and nobody restarts a hung process.
+
+        The image serves:
+
+        - `/healthz` on port 8080: 200 while the process works.
+        - `/ready` on port 8080: 200 only while the database is reachable.
+
+        **Task:** give the `api` container a **readiness probe** on `/ready` and a **liveness probe** on
+        `/healthz` (both `httpGet`, port 8080). Both replicas must end up Ready behind the `api` Service.
+        `api.yaml` in the YAML editor is the current manifest.
+      lab_template: api-no-probes
+      passing_score: 70
+      requirements:
+        - type: deployment_probe
+          name: api
+          key: readiness
+          path: /ready
+        - type: deployment_probe
+          name: api
+          key: liveness
+          path: /healthz
+        - type: deployment_healthy
+          name: api
+        - type: service_endpoints
+          name: api
+          expected: 2
+      hints:
+        - Readiness decides whether a Pod gets traffic; liveness decides whether its container is restarted. Which endpoint depends on the database?
+        - "Probes go under the container in `api.yaml`, next to `image:` and `ports:`."
+        - "`readinessProbe: {httpGet: {path: /ready, port: 8080}}` and `livenessProbe: {httpGet: {path: /healthz, port: 8080}}`, then `kubectl apply -f api.yaml`."
+      solution_notes: |
+        Add to the container in `api.yaml`, then `kubectl apply -f api.yaml`:
+        ```yaml
+                  readinessProbe:
+                    httpGet:
+                      path: /ready
+                      port: 8080
+                  livenessProbe:
+                    httpGet:
+                      path: /healthz
+                      port: 8080
+        ```
+        Liveness must not use `/ready`: a database outage would then restart every replica in a loop.
+
+  - id: autoscale-checkout
+    title: Autoscale the checkout under load
+    definition:
+      kind: lab
+      summary: Configure an HPA that actually scales a Deployment that's already under load.
+      description: |
+        Black Friday has started early: a load generator is hammering the `checkout` Service, and the two
+        `checkout` replicas are running hot.
+
+        **Task:**
+
+        1. Create a HorizontalPodAutoscaler named **`checkout`** for the `checkout` Deployment with
+           **minReplicas 2**, **maxReplicas 6** and a target of **60% CPU utilization**.
+        2. Make it work: under the current load it must scale `checkout` out to **at least 4 replicas**, and
+           every replica must be Ready.
+
+        `kubectl top pods` and `kubectl describe hpa checkout` tell you how it's doing.
+      lab_template: checkout-load
+      passing_score: 70
+      requirements:
+        - type: hpa_config
+          name: checkout
+          deployment: checkout
+          min: 2
+          expected: 6
+          value: "60"
+        - type: hpa_scaled
+          name: checkout
+          min: 4
+        - type: deployment_healthy
+          name: checkout
+      hints:
+        - "`kubectl autoscale deployment checkout --min=2 --max=6 --cpu-percent=60` creates the autoscaler. Does it scale? Look at `kubectl get hpa`."
+        - Utilization is a percentage of the CPU **request**. What does the HPA say about the checkout container's request?
+        - "`kubectl set resources deployment/checkout --requests=cpu=100m`. With about 500m of load spread over the Pods, the HPA will want more than two."
+      solution_notes: |
+        ```
+        kubectl autoscale deployment checkout --min=2 --max=6 --cpu-percent=60
+        kubectl set resources deployment/checkout --requests=cpu=100m
+        kubectl get hpa checkout
+        ```
+        Without a CPU request the HPA reports `<unknown>` and never scales. With 100m requested, ~250m of
+        load per Pod is ~250% utilization, so it scales to the maximum of 6.
+
+  - id: slow-start-rescue
+    title: "Troubleshoot: reports keeps restarting"
+    definition:
+      kind: lab
+      summary: A slow-starting service is stuck in CrashLoopBackOff. Fix it without giving up on liveness.
+      description: |
+        The `reports` Deployment has been in `CrashLoopBackOff` since it was deployed. The developers swear
+        the application works on their laptops: it just takes about a minute to load its data.
+
+        **Task:** make both `reports` replicas Running and Ready. The container **must keep a liveness
+        probe**: the team has seen it hang in production. The manifest is `reports.yaml`.
+      lab_template: reports-crashloop
+      passing_score: 70
+      requirements:
+        - type: deployment_probe
+          name: reports
+          key: liveness
+        - type: deployment_healthy
+          name: reports
+        - type: available_replicas
+          name: reports
+          expected: 2
+      hints:
+        - "Compare the restarts with the logs of the previous instance: `kubectl logs deployment/reports --previous`. How far does it get before it's killed?"
+        - With default settings the liveness probe gives up after about 20 seconds. The app needs about 60.
+        - "Add a `startupProbe` (httpGet `/healthz` on 8080) with `periodSeconds: 10` and `failureThreshold: 12`, then apply `reports.yaml`."
+      solution_notes: |
+        Add a startup probe so liveness waits until the app is up:
+        ```yaml
+                  startupProbe:
+                    httpGet:
+                      path: /healthz
+                      port: 8080
+                    periodSeconds: 10
+                    failureThreshold: 12
+        ```
+        Raising the liveness probe's `initialDelaySeconds` to 60 or more also works, but it delays detection
+        of a hang after every restart.
+
+  - id: health-quiz
+    title: Probes and autoscaling
+    definition:
+      kind: quiz
+      summary: Explain what each probe does and predict how the autoscaler behaves.
+      description: |
+        Check your understanding of probes and Horizontal Pod Autoscaling. You need **80%** to pass.
+      passing_score: 80
+      questions:
+        - id: q-running-not-ready
+          kind: single
+          prompt: "`kubectl get pods` shows `orders-7d9f  0/1  Running  0`. What's the most accurate explanation?"
+          options:
+            - The image is still being pulled
+            - The process runs, but its readiness probe fails, so the Pod gets no Service traffic
+            - The liveness probe is failing and the container is about to be deleted
+            - The Pod has no node yet
+          answer: [1]
+          explanation: Running is the container state; 0/1 is readiness. A failing readiness probe never restarts anything.
+        - id: q-match-symptom
+          kind: match
+          prompt: Match each symptom with the probe setting most likely behind it.
+          slots: ["Restarts every ~30s while loading data, logs end mid start-up", "Running 0/1 forever, events say statuscode 404", "All replicas restart when the database is down"]
+          options: ["Liveness gives up before start-up finishes (needs a startup probe)", "Readiness probe on a path the app doesn't serve", "Liveness probe checks a dependency"]
+          matches:
+            "Restarts every ~30s while loading data, logs end mid start-up": "Liveness gives up before start-up finishes (needs a startup probe)"
+            "Running 0/1 forever, events say statuscode 404": "Readiness probe on a path the app doesn't serve"
+            "All replicas restart when the database is down": "Liveness probe checks a dependency"
+        - id: q-hpa-math
+          kind: single
+          prompt: "3 Pods each request 200m CPU and use 300m. The HPA targets 50%. How many replicas does it want (max 10)?"
+          options: ["3", "6", "9", "10"]
+          answer: [2]
+          explanation: Utilization is 150%; ceil(3 × 150 / 50) = 9.
+        - id: q-scale-down
+          kind: single
+          prompt: Load drops to almost zero. When does the HPA remove replicas?
+          options:
+            - Immediately, at the next check
+            - After the scale-down stabilization window (5 minutes by default), down to minReplicas at most
+            - Never; HPAs only scale up
+          answer: [1]
+        - id: q-no-probe
+          kind: single
+          prompt: A container has no readiness probe. When does it count as Ready?
+          options:
+            - As soon as the container has started, even if the app doesn't listen yet
+            - After 30 seconds
+            - Never; readiness probes are mandatory
+          answer: [0]
+      hints:
+        - Liveness restarts, readiness removes from endpoints, startup holds the other two off.
+        - "HPA: desired = ceil(current × utilization / target), utilization relative to the request."
+        - Scale-up is immediate; scale-down waits for the stabilization window.

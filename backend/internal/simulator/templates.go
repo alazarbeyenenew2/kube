@@ -232,6 +232,118 @@ spec:
             claimName: cache-data
 `},
 		Commands: []string{"kubectl apply -f cache.yaml"}},
+	"namespaces-teams": {ID: "namespaces-teams", Description: "Two team namespaces, each running a Deployment and a Service named web.",
+		Commands: []string{
+			"kubectl create namespace team-a",
+			"kubectl create namespace team-b",
+			"kubectl create deployment web -n team-a --image=nginx:1.27 --replicas=2 --port=80",
+			"kubectl expose deployment web -n team-a --port=80",
+			"kubectl create deployment web -n team-b --image=httpd:2.4 --port=80",
+			"kubectl expose deployment web -n team-b --port=80",
+		}},
+	"resources-basics": {ID: "resources-basics", Description: "A shop Deployment with two replicas and no resource requests or limits.",
+		Commands: []string{"kubectl create deployment shop --image=nginx:1.27 --replicas=2 --port=80"}},
+	"team-namespace": {ID: "team-namespace", Description: "An empty team-a namespace plus a LimitRange and a ResourceQuota manifest, ready to apply.",
+		Files: map[string]string{"limits.yaml": `apiVersion: v1
+kind: LimitRange
+metadata:
+  name: defaults
+  namespace: team-a
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 100m
+        memory: 64Mi
+      default:
+        cpu: 200m
+        memory: 128Mi
+      max:
+        cpu: "1"
+        memory: 512Mi
+`, "quota.yaml": `apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: team-a-quota
+  namespace: team-a
+spec:
+  hard:
+    pods: "4"
+    requests.cpu: "1"
+    requests.memory: 1Gi
+    limits.cpu: "2"
+    limits.memory: 2Gi
+`},
+		Commands: []string{"kubectl create namespace team-a"}},
+	"oom-worker": {ID: "oom-worker", Description: "A report worker whose memory limit is too small for its workload.",
+		Files: map[string]string{"worker.yaml": `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: report-worker
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: report-worker
+  template:
+    metadata:
+      labels:
+        app: report-worker
+    spec:
+      containers:
+        - name: worker
+          image: kubelab/report-worker:1.0
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+`},
+		Commands: []string{"kubectl apply -f worker.yaml"}},
+	"batch-oom": {ID: "batch-oom", Description: "A batch namespace with a LimitRange, and a report worker that keeps getting OOMKilled.",
+		Files: map[string]string{"batch-limits.yaml": `apiVersion: v1
+kind: LimitRange
+metadata:
+  name: batch-limits
+  namespace: batch
+spec:
+  limits:
+    - type: Container
+      max:
+        cpu: "1"
+        memory: 512Mi
+`, "worker.yaml": `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: report-worker
+  namespace: batch
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: report-worker
+  template:
+    metadata:
+      labels:
+        app: report-worker
+    spec:
+      containers:
+        - name: worker
+          image: kubelab/report-worker:1.0
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+`},
+		Commands: []string{"kubectl create namespace batch", "kubectl apply -f batch-limits.yaml", "kubectl apply -f worker.yaml"}},
+	"team-b-onboarding": {ID: "team-b-onboarding", Description: "A team-b namespace whose api Deployment runs without any resource settings.",
+		Commands: []string{"kubectl create namespace team-b", "kubectl create deployment api -n team-b --image=nginx:1.27 --replicas=2 --port=80"}},
 }
 
 // Templates lists available lab template IDs.

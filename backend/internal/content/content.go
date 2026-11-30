@@ -107,7 +107,8 @@ func (b *LessonBody) Validate() error {
 			if strings.TrimSpace(s.Content) == "" {
 				add("%s: content is required", p)
 			}
-			if s.Type == "code" && s.Language == "yaml" {
+			// Helm values and other plain YAML aren't manifests; only objects are checked.
+			if s.Type == "code" && s.Language == "yaml" && (strings.Contains(s.Content, "apiVersion:") || strings.Contains(s.Content, "kind:")) {
 				if errs2 := sim.ValidateManifest(s.Content); len(errs2) > 0 && !strings.Contains(s.Content, "...") {
 					add("%s: example YAML is not valid for the simulator: %s", p, errs2[0].String())
 				}

@@ -560,6 +560,9 @@ func (c *Cluster) applyPVC(o ParsedObject, ns, ref string, exists bool) (string,
 		c.event(ns, "Normal", "FileSystemResizeSuccessful", "PersistentVolumeClaim", o.Name, "MountVolume.NodeExpandVolume succeeded for volume "+pv.Metadata.Name)
 		return ref + " configured", nil
 	}
+	if err := c.admitClaim(ns, o.Name, req); err != nil {
+		return "", errf("Error from server (Forbidden): %v", err)
+	}
 	pvc := c.newClaim(ns, o.Name, y.Metadata.Labels, y.Spec.AccessModes, y.Spec.StorageClassName, req)
 	pvc.Metadata.Annotations = y.Metadata.Annotations
 	pvc.Spec.VolumeName = y.Spec.VolumeName

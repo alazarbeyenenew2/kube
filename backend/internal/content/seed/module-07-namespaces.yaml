@@ -1,14 +1,711 @@
 id: m7-namespaces
 title: Namespaces and resource management
 goal: Organise workloads and control resource usage.
-summary: Namespaces, requests and limits, ResourceQuotas and LimitRanges.
-coming_soon: true
-planned:
-  - "Namespaces"
-  - "Resource requests"
-  - "Resource limits"
-  - "ResourceQuota"
-  - "LimitRange"
-  - "Challenge: create a team namespace with quota and resource-limited workloads"
-lessons: []
-challenges: []
+summary: Namespaces, resource requests and limits, LimitRanges, ResourceQuotas and CPU and memory troubleshooting.
+coming_soon: false
+planned: []
+lessons:
+  - id: namespaces
+    title: Namespaces
+    est_minutes: 12
+    body:
+      summary: Divide one cluster between teams and environments, and work across namespaces.
+      objectives:
+        - Explain what a namespace scopes and what it doesn't
+        - Create a namespace and deploy into it
+        - Reach a Service in another namespace by DNS
+      lab_template: namespaces-teams
+      sections:
+        - type: markdown
+          title: One cluster, many tenants
+          content: |
+            A **namespace** is a named scope inside a cluster. Teams and environments (`team-a`, `staging`,
+            `production`) each get their own, so they can use the same object names without colliding, and
+            administrators can attach permissions, quotas and defaults to each scope separately.
+
+            Most objects live in a namespace: Pods, Deployments, Services, ConfigMaps, Secrets,
+            PersistentVolumeClaims. A few are **cluster-scoped** and belong to no namespace: Nodes,
+            PersistentVolumes, StorageClasses and Namespaces themselves.
+
+            Every cluster starts with `default` (where objects go when you don't say otherwise) and
+            `kube-system` (the cluster's own components). `kubectl api-resources` shows which resources are
+            namespaced.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart LR
+              subgraph Cluster
+                subgraph A["namespace team-a"]
+                  DA["Deployment web"] --> SA["Service web"]
+                end
+                subgraph B["namespace team-b"]
+                  DB["Deployment web"] --> SB["Service web"]
+                end
+                N["Nodes, PersistentVolumes<br/>(cluster-scoped)"]
+              end
+        - type: terminal_exercise
+          id: create-namespace
+          title: "Practice: look around and add a namespace"
+          instructions: |
+            This lab already has two teams. Both run a Deployment **and** a Service called `web`, which is
+            fine because they're in different namespaces. List them, then create a namespace for a new
+            environment called `staging`.
+          commands:
+            - kubectl get namespaces
+            - kubectl get deployments -A
+            - kubectl get pods -n team-a
+            - kubectl create namespace staging
+          checks:
+            - type: namespace_exists
+              name: staging
+        - type: terminal_exercise
+          id: deploy-into-namespace
+          title: "Practice: deploy into staging"
+          instructions: |
+            Create a Deployment `web` running `nginx` in `staging` and expose it on port 80. Every command
+            needs `-n staging`. Forget it and your object lands in `default`.
+          commands:
+            - kubectl create deployment web --image=nginx -n staging
+            - kubectl expose deployment web --port=80 -n staging
+            - kubectl get all -n staging
+          checks:
+            - type: deployment_healthy
+              name: web
+              namespace: staging
+            - type: service_exists
+              name: web
+              namespace: staging
+        - type: markdown
+          title: Reaching other namespaces
+          content: |
+            Inside a Pod, a bare Service name resolves **in the Pod's own namespace**: `curl web` from
+            `team-a` reaches `team-a`'s `web`. To cross namespaces, add the namespace:
+            `web.team-b`, or the full name `web.team-b.svc.cluster.local`.
+
+            Namespaces are a naming and management boundary, **not a network boundary**. By default any Pod
+            can reach any Service in any namespace. Isolating traffic needs NetworkPolicies, which the
+            security module covers.
+        - type: terminal_exercise
+          id: cross-namespace
+          title: "Try it: call another team's Service"
+          optional: true
+          instructions: |
+            Start a client Pod in `team-a` and call both `web` Services: the one next to it and the one in
+            `team-b`. The responses differ (nginx vs Apache).
+          commands:
+            - kubectl run client -n team-a --image=busybox -- sleep 3600
+            - kubectl exec client -n team-a -- wget -qO- http://web
+            - kubectl exec client -n team-a -- wget -qO- http://web.team-b
+          checks:
+            - type: pod_running
+              name: client
+              namespace: team-a
+        - type: callout
+          variant: tip
+          title: Stop typing -n
+          content: |
+            `kubectl config set-context --current --namespace=staging` makes `staging` your default
+            namespace until you change it back. Check where you are with
+            `kubectl config get-contexts`. Forgetting you switched is a classic way to deploy to the wrong place.
+        - type: callout
+          variant: warning
+          title: Deleting a namespace deletes everything in it
+          content: |
+            `kubectl delete namespace staging` removes every Deployment, Pod, Service, Secret and claim inside
+            it, with no confirmation. Production namespaces deserve RBAC that stops casual deletes.
+      knowledge_check:
+        - id: q-scoped
+          kind: multi
+          prompt: Which of these objects belong to a namespace? (select all that apply)
+          options: ["Pod", "Node", "Service", "PersistentVolume", "Secret"]
+          answer: [0, 2, 4]
+          explanation: Nodes and PersistentVolumes are cluster-scoped; workloads, Services and Secrets live in a namespace.
+        - id: q-dns
+          kind: single
+          prompt: A Pod in `shop` must call the Service `payments` in the namespace `billing`. Which address works?
+          options: ["payments", "payments.billing", "billing.payments", "payments.shop"]
+          answer: [1]
+        - id: q-isolation
+          kind: single
+          prompt: Can Pods in `team-a` reach Services in `team-b` by default?
+          options:
+            - No, because namespaces isolate network traffic
+            - Yes. Namespaces are not a network boundary; that needs NetworkPolicies
+          answer: [1]
+
+  - id: requests-and-limits
+    title: Resource requests and limits
+    est_minutes: 18
+    body:
+      summary: Tell the scheduler what a container needs, cap what it may use, and understand QoS classes.
+      objectives:
+        - Explain how the scheduler uses requests
+        - Explain what happens when a container exceeds its CPU or memory limit
+        - Set requests and limits on a Deployment and read the resulting QoS class
+      lab_template: resources-basics
+      sections:
+        - type: markdown
+          title: Requests and limits
+          content: |
+            Each container can declare two numbers per resource:
+
+            - A **request** is what the container is guaranteed. The **scheduler** only places a Pod on a
+              node whose unreserved capacity covers the sum of its requests. Requests are a reservation, not
+              a measurement: a node can be "full" of requests while its CPUs sit idle.
+            - A **limit** is the ceiling enforced while the container runs. Going over the **CPU** limit
+              **throttles** the container (it just runs slower). Going over the **memory** limit gets it
+              **killed** (`OOMKilled`, exit code 137) and restarted.
+
+            CPU is measured in cores or millicores (`250m` = a quarter of a core). Memory is in bytes with
+            suffixes (`128Mi`, `1Gi`). If you set only a limit, Kubernetes uses it as the request too.
+        - type: code
+          language: yaml
+          title: Requests and limits on a container
+          content: |
+            apiVersion: v1
+            kind: Pod
+            metadata:
+              name: sized
+            spec:
+              containers:
+                - name: app
+                  image: nginx
+                  resources:
+                    requests:
+                      cpu: 100m        # scheduler reserves a tenth of a core
+                      memory: 64Mi
+                    limits:
+                      cpu: 250m        # throttled above this
+                      memory: 128Mi    # killed above this
+        - type: terminal_exercise
+          id: set-resources
+          title: "Practice: size the shop"
+          instructions: |
+            The `shop` Deployment runs without any requests or limits, so the scheduler has no idea what it
+            needs. Give it requests of `cpu=100m,memory=64Mi` and limits of `cpu=250m,memory=128Mi`. That's
+            a template change, so the Pods roll out again. Then see the reservations on the node.
+          commands:
+            - kubectl set resources deployment/shop --requests=cpu=100m,memory=64Mi --limits=cpu=250m,memory=128Mi
+            - kubectl rollout status deployment/shop
+            - kubectl describe node worker-1
+          checks:
+            - type: deployment_resources
+              name: shop
+              resource: cpu
+            - type: deployment_resources
+              name: shop
+              resource: memory
+            - type: deployment_healthy
+              name: shop
+        - type: markdown
+          title: Quality of Service classes
+          content: |
+            From requests and limits Kubernetes derives a Pod's **QoS class**, which decides who gets evicted
+            first when a node runs out of memory:
+
+            | Class | When | Eviction |
+            |---|---|---|
+            | **Guaranteed** | every container has requests **equal** to limits, for CPU and memory | last |
+            | **Burstable** | at least one request or limit, but not Guaranteed | middle |
+            | **BestEffort** | no requests or limits at all | first |
+        - type: terminal_exercise
+          id: guaranteed-pod
+          title: "Practice: a Guaranteed Pod"
+          instructions: |
+            Run a Pod `steady` whose limits are `cpu=200m,memory=128Mi`. Only limits are given, so the requests
+            default to the same values and the Pod is **Guaranteed**. `describe` shows the QoS class.
+          commands:
+            - kubectl run steady --image=nginx --limits=cpu=200m,memory=128Mi
+            - kubectl describe pod steady
+          checks:
+            - type: pod_qos
+              name: steady
+              value: Guaranteed
+        - type: terminal_exercise
+          id: too-big
+          title: "Practice: a request no node can satisfy"
+          instructions: |
+            Each worker has 2 CPUs. Create a Deployment `big` and request **3** CPUs for it: the new Pod stays
+            **Pending** and the events say `Insufficient cpu`. Then lower the request to `500m` and watch it start.
+          commands:
+            - kubectl create deployment big --image=nginx
+            - kubectl set resources deployment/big --requests=cpu=3
+            - kubectl get pods
+            - kubectl describe pod <the-pending-big-pod>
+            - kubectl set resources deployment/big --requests=cpu=500m
+            - kubectl rollout status deployment/big
+          checks:
+            - type: deployment_healthy
+              name: big
+        - type: callout
+          variant: tip
+          title: Choosing numbers
+          content: |
+            Measure first (`kubectl top pods` shows actual use), set requests near typical usage and memory
+            limits with headroom above the peak. Many teams leave CPU limits off for latency-sensitive services,
+            because throttling causes slow requests, but always set memory requests and limits.
+      knowledge_check:
+        - id: q-scheduler
+          kind: single
+          prompt: What does the scheduler compare against a node's free capacity?
+          options: ["The Pod's limits", "The Pod's requests", "Current CPU usage from kubectl top", "The image size"]
+          answer: [1]
+        - id: q-over
+          kind: match
+          prompt: What happens when a container goes over its limit?
+          slots: ["CPU limit", "Memory limit"]
+          options: ["The container is throttled", "The container is killed (OOMKilled)"]
+          matches:
+            "CPU limit": "The container is throttled"
+            "Memory limit": "The container is killed (OOMKilled)"
+        - id: q-qos
+          kind: single
+          prompt: "A container sets requests cpu=100m, memory=64Mi and limits cpu=200m, memory=128Mi. What is the Pod's QoS class?"
+          options: ["Guaranteed", "Burstable", "BestEffort"]
+          answer: [1]
+
+  - id: limitranges-and-quotas
+    title: LimitRanges and ResourceQuotas
+    est_minutes: 18
+    body:
+      summary: Give a namespace default resources, per-container bounds and a total budget.
+      objectives:
+        - Explain what a LimitRange and a ResourceQuota each enforce
+        - Recognise a Deployment whose Pods are rejected by a quota
+        - Use a LimitRange so workloads without resources can run in a quota'd namespace
+      lab_template: team-namespace
+      sections:
+        - type: markdown
+          title: Two admission rules per namespace
+          content: |
+            Both objects are checked by the API server **when an object is created**. Nothing already running
+            is touched.
+
+            - A **LimitRange** works per container (or per Pod or claim). It **fills in default** requests and
+              limits for containers that don't set them, and **rejects** containers outside a `min`/`max`.
+            - A **ResourceQuota** caps the **namespace total**: number of Pods, Services or claims, and the sum of
+              requests and limits. A new Pod that would push the total over the line is rejected.
+
+            One consequence trips everyone up: once a quota limits `requests.cpu` (or memory or limits),
+            **every new container must declare that value**, or the API server refuses it. A LimitRange with
+            defaults is the usual fix.
+        - type: code
+          language: yaml
+          title: quota.yaml
+          content: |
+            apiVersion: v1
+            kind: ResourceQuota
+            metadata:
+              name: team-a-quota
+              namespace: team-a
+            spec:
+              hard:
+                pods: "4"
+                requests.cpu: "1"
+                requests.memory: 1Gi
+                limits.cpu: "2"
+                limits.memory: 2Gi
+        - type: terminal_exercise
+          id: apply-quota
+          title: "Practice: a quota, and a Deployment that can't start"
+          instructions: |
+            Apply `quota.yaml`, then create a Deployment `web` in `team-a` the quick way, without any
+            resources. It reports `0/1`. No Pod exists to describe, because the **ReplicaSet** was refused, so
+            look at the ReplicaSet's events.
+          commands:
+            - kubectl apply -f quota.yaml
+            - kubectl create deployment web --image=nginx -n team-a
+            - kubectl get deployment,pods -n team-a
+            - kubectl describe replicaset -n team-a
+          checks:
+            - type: quota_exists
+              name: team-a-quota
+              namespace: team-a
+            - type: deployment_exists
+              name: web
+              namespace: team-a
+        - type: code
+          language: yaml
+          title: limits.yaml
+          content: |
+            apiVersion: v1
+            kind: LimitRange
+            metadata:
+              name: defaults
+              namespace: team-a
+            spec:
+              limits:
+                - type: Container
+                  defaultRequest:      # used when a container sets no request
+                    cpu: 100m
+                    memory: 64Mi
+                  default:             # used when a container sets no limit
+                    cpu: 200m
+                    memory: 128Mi
+                  max:                 # nothing bigger is accepted
+                    cpu: "1"
+                    memory: 512Mi
+        - type: terminal_exercise
+          id: apply-limits
+          title: "Practice: defaults unblock the Deployment"
+          instructions: |
+            Apply `limits.yaml`. The ReplicaSet keeps retrying, and now its Pods get default requests and
+            limits filled in, pass the quota and start. Compare the Pod's resources with the Deployment's
+            template, which still has none.
+          commands:
+            - kubectl apply -f limits.yaml
+            - kubectl get pods -n team-a
+            - kubectl describe pod -n team-a <a-web-pod>
+            - kubectl describe namespace team-a
+          checks:
+            - type: limitrange_exists
+              name: defaults
+              namespace: team-a
+            - type: deployment_healthy
+              name: web
+              namespace: team-a
+        - type: terminal_exercise
+          id: hit-quota
+          title: "Practice: run into the budget"
+          instructions: |
+            Scale `web` to 6 replicas. The quota allows 4 Pods, so the Deployment stops at 4 and reports the
+            rest as unavailable. `kubectl get quota` shows how much of the budget is used.
+          commands:
+            - kubectl scale deployment web -n team-a --replicas=6
+            - kubectl get deployment web -n team-a
+            - kubectl get quota -n team-a
+            - kubectl describe quota team-a-quota -n team-a
+          checks:
+            - type: deployment_replicas
+              name: web
+              namespace: team-a
+              expected: 6
+            - type: available_replicas
+              name: web
+              namespace: team-a
+              expected: 4
+        - type: callout
+          variant: mistake
+          title: '"My Deployment says 0/3 but there are no Pods to debug"'
+          content: |
+            When admission rejects Pods there's nothing to `describe pod`. Go one level up:
+            `kubectl describe replicaset` (or `kubectl get events`) shows `FailedCreate` with the exact quota or
+            LimitRange rule that failed.
+      knowledge_check:
+        - id: q-which
+          kind: match
+          prompt: Match each requirement to the object that enforces it.
+          slots: ["No container may use more than 512Mi", "The namespace may run at most 20 Pods", "Containers without a CPU request get 100m"]
+          options: ["LimitRange", "ResourceQuota"]
+          matches:
+            "No container may use more than 512Mi": LimitRange
+            "The namespace may run at most 20 Pods": ResourceQuota
+            "Containers without a CPU request get 100m": LimitRange
+        - id: q-existing
+          kind: single
+          prompt: You lower a namespace's quota below what it already uses. What happens to the running Pods?
+          options:
+            - They are evicted until usage fits
+            - Nothing. Quotas are checked when objects are created, so only new Pods are rejected
+            - They are throttled
+          answer: [1]
+        - id: q-must-specify
+          kind: single
+          prompt: "A ReplicaSet event says `failed quota: team-quota: must specify requests.memory`. What's the most convenient fix for every workload in the namespace?"
+          options:
+            - Delete the quota
+            - Add a LimitRange that sets a default memory request
+            - Restart the Deployment
+          answer: [1]
+
+  - id: resource-troubleshooting
+    title: CPU and memory troubleshooting
+    est_minutes: 15
+    body:
+      summary: Diagnose Pods that are OOMKilled, stuck Pending or slow, and measure what they really use.
+      objectives:
+        - Recognise an OOMKilled container and fix its memory limit
+        - Use kubectl top to compare actual usage with requests and limits
+        - Tell apart Pending (scheduling) and CrashLoopBackOff (runtime) resource problems
+      lab_template: oom-worker
+      sections:
+        - type: markdown
+          title: Three symptoms, three causes
+          content: |
+            | Symptom | Where to look | Usual cause |
+            |---|---|---|
+            | Pod **Pending**, event `Insufficient cpu/memory` | `kubectl describe pod` | requests larger than any node's free capacity |
+            | Container **OOMKilled** (exit 137), then CrashLoopBackOff | `describe pod`: *Last State* | memory limit below what the app needs |
+            | App slow, CPU pinned at the limit | `kubectl top pods` | CPU limit too low (throttling) |
+            | Deployment `0/N`, no Pods at all | `describe replicaset`, events | quota or LimitRange rejecting Pods |
+
+            An OOM kill leaves almost no trace in the application's own logs, because the kernel kills the
+            process mid-step and nothing gets written. The evidence is the container's **Last State**:
+            `Reason: OOMKilled`, `Exit Code: 137`.
+        - type: terminal_exercise
+          id: fix-oom
+          title: "Practice: rescue the report worker"
+          instructions: |
+            `report-worker` keeps restarting. Confirm it's an OOM kill, read how far its log gets, then give
+            it a memory limit it can live with. The worker loads its whole dataset into memory (about 300Mi).
+            `512Mi` leaves headroom.
+          commands:
+            - kubectl get pods
+            - kubectl describe pod <the-report-worker-pod>
+            - kubectl logs deployment/report-worker
+            - kubectl set resources deployment/report-worker --limits=memory=512Mi
+            - kubectl rollout status deployment/report-worker
+          checks:
+            - type: deployment_healthy
+              name: report-worker
+        - type: terminal_exercise
+          id: measure
+          title: "Look: measure real usage"
+          optional: true
+          instructions: |
+            `kubectl top` shows what Pods and nodes actually use, as reported by metrics-server. The worker's
+            CPU is pinned at its 200m limit: it's being throttled. Compare node usage with the *Allocated
+            resources* (requests) in `describe node`.
+          commands:
+            - kubectl top pods
+            - kubectl top pods --containers
+            - kubectl top nodes
+            - kubectl describe node worker-1
+        - type: callout
+          variant: info
+          title: Usage vs requests
+          content: |
+            `kubectl top` measures; requests reserve. A node can show 10% CPU use in `top` and still refuse new
+            Pods because its requests are fully booked. When Pods are Pending, check *Allocated resources* in
+            `kubectl describe node`, not `top`.
+        - type: callout
+          variant: limitation
+          title: Simulator note
+          content: |
+            Each image in the lab has a fixed, typical usage (nginx about 12Mi, the report worker about 300Mi),
+            so `top` numbers are steady and reproducible. Real usage fluctuates, so size limits for the peak
+            you observe, not the average.
+      knowledge_check:
+        - id: q-137
+          kind: single
+          prompt: A container's Last State is `Terminated`, reason `OOMKilled`, exit code 137. What do you change?
+          options: ["Raise its CPU limit", "Raise its memory limit (or reduce the app's memory use)", "Add a readiness probe", "Change the image tag"]
+          answer: [1]
+        - id: q-pending
+          kind: single
+          prompt: "A Pod is Pending with `0/3 nodes are available: 2 Insufficient memory`, but `kubectl top nodes` shows plenty of free memory. Why?"
+          options:
+            - metrics-server is broken
+            - Scheduling uses requests, and the nodes' memory requests are already booked
+            - The Pod's image is too large
+          answer: [1]
+
+challenges:
+  - id: staging-environment
+    title: A staging environment
+    definition:
+      kind: lab
+      summary: Create a namespace and run a properly sized application in it.
+      description: |
+        The team needs a separate place to test releases.
+
+        **Task:**
+
+        1. Create a namespace named **`staging`**.
+        2. In it, create a Deployment named **`shop`** running **`nginx:1.27`** with **2 replicas**.
+        3. Give its container **requests** of `cpu: 100m` and `memory: 128Mi` and **limits** of `cpu: 500m`
+           and `memory: 256Mi`.
+        4. Make sure both replicas are available.
+
+        Everything must be in `staging`. Nothing should end up in `default`.
+      lab_template: empty
+      passing_score: 70
+      requirements:
+        - type: namespace_exists
+          name: staging
+        - type: deployment_image
+          name: shop
+          namespace: staging
+          image: nginx:1.27
+        - type: deployment_resources
+          name: shop
+          namespace: staging
+          resource: cpu
+        - type: deployment_resources
+          name: shop
+          namespace: staging
+          resource: memory
+        - type: available_replicas
+          name: shop
+          namespace: staging
+          expected: 2
+      hints:
+        - Create the namespace first. Every later command then needs `-n staging` (or switch your context to it).
+        - "`kubectl create deployment shop --image=nginx:1.27 --replicas=2 -n staging` creates the Deployment."
+        - "`kubectl set resources deployment/shop -n staging --requests=cpu=100m,memory=128Mi --limits=cpu=500m,memory=256Mi` sets both at once."
+      solution_notes: |
+        ```
+        kubectl create namespace staging
+        kubectl create deployment shop --image=nginx:1.27 --replicas=2 -n staging
+        kubectl set resources deployment/shop -n staging --requests=cpu=100m,memory=128Mi --limits=cpu=500m,memory=256Mi
+        kubectl rollout status deployment/shop -n staging
+        ```
+
+  - id: fix-batch-oom
+    title: "Troubleshoot: the batch worker keeps dying"
+    definition:
+      kind: lab
+      summary: A worker in the batch namespace restarts over and over. Fix it within the namespace's rules.
+      description: |
+        The `report-worker` Deployment in the **`batch`** namespace has been restarting all morning, and no
+        reports are coming out.
+
+        **Task:** find out why and fix it so that every `report-worker` Pod in `batch` is Running and Ready.
+        The namespace has rules of its own, so check what it allows before you pick new numbers.
+      lab_template: batch-oom
+      passing_score: 70
+      requirements:
+        - type: deployment_healthy
+          name: report-worker
+          namespace: batch
+        - type: no_unhealthy_pods
+          namespace: batch
+      hints:
+        - "`kubectl describe pod -n batch` shows the container's Last State. What was the reason and exit code?"
+        - "The worker loads about 300Mi of data. `kubectl describe namespace batch` shows the largest memory limit a container may have there."
+        - "Pick a memory limit between what the worker needs and the namespace maximum, e.g. `kubectl set resources deployment/report-worker -n batch --limits=memory=512Mi`. Too large a value is rejected; check `kubectl describe rs -n batch`."
+      solution_notes: |
+        The container is OOMKilled at its 128Mi limit; the worker needs about 300Mi. The `batch-limits` LimitRange
+        caps containers at 512Mi, so a 1Gi limit would be rejected (FailedCreate) and the rollout would hang.
+        ```
+        kubectl set resources deployment/report-worker -n batch --limits=memory=512Mi
+        ```
+
+  - id: team-quota
+    title: Onboard a team with a budget
+    definition:
+      kind: lab
+      summary: Give the team-b namespace a quota and defaults, then scale its app within budget.
+      description: |
+        Team B's `api` Deployment runs in the **`team-b`** namespace without any resource settings. Before
+        they get more replicas, the namespace needs a budget.
+
+        **Task:**
+
+        1. Create a ResourceQuota named **`team-b-quota`** in `team-b` with these hard limits:
+           `pods: 6`, `requests.cpu: 1`, `requests.memory: 1Gi`, `limits.cpu: 2`, `limits.memory: 2Gi`.
+        2. Create a LimitRange named **`team-b-defaults`** in `team-b` so containers that don't set resources
+           get a **default request** of `cpu: 100m`, `memory: 128Mi` and a **default limit** of `cpu: 200m`,
+           `memory: 256Mi`.
+        3. Scale `api` to **4 replicas** and make sure all 4 are available.
+      lab_template: team-b-onboarding
+      passing_score: 70
+      requirements:
+        - type: quota_hard
+          name: team-b-quota
+          namespace: team-b
+          key: pods
+          value: "6"
+        - type: quota_hard
+          name: team-b-quota
+          namespace: team-b
+          key: requests.cpu
+          value: "1"
+        - type: quota_hard
+          name: team-b-quota
+          namespace: team-b
+          key: limits.memory
+          value: 2Gi
+        - type: limitrange_default
+          name: team-b-defaults
+          namespace: team-b
+          resource: cpu
+          key: default
+          value: 200m
+        - type: limitrange_default
+          name: team-b-defaults
+          namespace: team-b
+          resource: memory
+          key: defaultRequest
+          value: 128Mi
+        - type: available_replicas
+          name: api
+          namespace: team-b
+          expected: 4
+      hints:
+        - "`kubectl create quota team-b-quota -n team-b --hard=pods=6,requests.cpu=1,requests.memory=1Gi,limits.cpu=2,limits.memory=2Gi` creates the quota. The LimitRange needs a manifest in the YAML tab."
+        - "After the quota exists, new `api` Pods without resources are rejected. `kubectl describe rs -n team-b` says what's missing, and the LimitRange's defaults supply it."
+        - "In the LimitRange, `type: Container` takes `default:` (limits) and `defaultRequest:` (requests) maps. Then `kubectl scale deployment api -n team-b --replicas=4`."
+      solution_notes: |
+        ```
+        kubectl create quota team-b-quota -n team-b --hard=pods=6,requests.cpu=1,requests.memory=1Gi,limits.cpu=2,limits.memory=2Gi
+        ```
+        ```yaml
+        apiVersion: v1
+        kind: LimitRange
+        metadata:
+          name: team-b-defaults
+          namespace: team-b
+        spec:
+          limits:
+            - type: Container
+              default:
+                cpu: 200m
+                memory: 256Mi
+              defaultRequest:
+                cpu: 100m
+                memory: 128Mi
+        ```
+        ```
+        kubectl scale deployment api -n team-b --replicas=4
+        ```
+
+  - id: resources-quiz
+    title: Requests, limits and budgets
+    definition:
+      kind: quiz
+      summary: Predict how the scheduler, the kubelet and admission treat resources.
+      description: |
+        Check that you can predict what Kubernetes does with requests, limits, LimitRanges and quotas.
+        You need **80%** to pass.
+      passing_score: 80
+      questions:
+        - id: q-reserve
+          kind: single
+          prompt: "A node has 2 CPUs. Three Pods each request `cpu: 800m` but each uses only 50m. How many fit on the node?"
+          options: ["1", "2", "3", "40"]
+          answer: [1]
+          explanation: The scheduler adds up requests (800m + 800m = 1600m; a third would need 2400m), not actual usage.
+        - id: q-match-symptom
+          kind: match
+          prompt: Match each symptom to its most likely cause.
+          slots: ["Pending: Insufficient memory", "OOMKilled, exit code 137", "Deployment 0/3, FailedCreate on the ReplicaSet", "Responses slow, CPU at its limit in kubectl top"]
+          options: ["Requests too large for any node", "Memory limit too low", "Quota or LimitRange rejecting Pods", "CPU throttling"]
+          matches:
+            "Pending: Insufficient memory": "Requests too large for any node"
+            "OOMKilled, exit code 137": "Memory limit too low"
+            "Deployment 0/3, FailedCreate on the ReplicaSet": "Quota or LimitRange rejecting Pods"
+            "Responses slow, CPU at its limit in kubectl top": "CPU throttling"
+        - id: q-defaults
+          kind: single
+          prompt: "A LimitRange sets a default memory limit of 256Mi. A container already sets `limits.memory: 1Gi`. What does it get?"
+          options: ["256Mi", "1Gi", "It is rejected"]
+          answer: [1]
+          explanation: Defaults only fill in missing values. A max would reject it, but a default doesn't change it.
+        - id: q-qos-order
+          kind: order
+          prompt: A node runs out of memory. Order the QoS classes from evicted first to evicted last.
+          options: ["BestEffort", "Burstable", "Guaranteed"]
+          answer: [0, 1, 2]
+        - id: q-ns-delete
+          kind: single
+          prompt: What does `kubectl delete namespace staging` delete?
+          options:
+            - Only the namespace object; its workloads move to default
+            - The namespace and every namespaced object in it
+            - Nothing while Pods are running
+          answer: [1]
+      hints:
+        - Requests are reservations the scheduler counts; limits are enforced while the container runs.
+        - CPU over the limit is slowed down; memory over the limit is killed.
+        - LimitRanges and quotas act at creation time and never change objects that already exist.

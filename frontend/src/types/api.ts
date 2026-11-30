@@ -225,6 +225,92 @@ export interface VolumeView {
   files: number
 }
 
+export interface QuotaItemView {
+  resource: string
+  used: string
+  hard: string
+  full: boolean
+}
+
+export interface QuotaView {
+  name: string
+  namespace: string
+  items: QuotaItemView[]
+}
+
+export interface LimitRangeItem {
+  type: string
+  default?: Record<string, string>
+  defaultRequest?: Record<string, string>
+  min?: Record<string, string>
+  max?: Record<string, string>
+  maxLimitRequestRatio?: Record<string, string>
+}
+
+export interface LimitRangeView {
+  name: string
+  namespace: string
+  limits: LimitRangeItem[]
+}
+
+export interface HPAView {
+  name: string
+  namespace: string
+  target: string
+  metrics: string
+  min: number
+  max: number
+  current: number
+  desired: number
+  problem?: string
+}
+
+export interface IngressRouteView {
+  host: string
+  path: string
+  service: string
+  port: string
+  ready: boolean
+}
+
+export interface IngressView {
+  name: string
+  namespace: string
+  class: string
+  address: string
+  tls: string[] | null
+  routes: IngressRouteView[] | null
+}
+
+export interface NetPolView {
+  name: string
+  namespace: string
+  podSelector: Record<string, string> | null
+  types: string[] | null
+  selected: number
+}
+
+export interface NamedView {
+  name: string
+  namespace: string
+}
+
+export interface BindingView {
+  name: string
+  namespace: string
+  role: string
+  subjects: string[] | null
+}
+
+export interface ReleaseView {
+  name: string
+  namespace: string
+  revision: number
+  status: string
+  chart: string
+  appVersion: string
+}
+
 export interface StorageClassView {
   name: string
   provisioner: string
@@ -318,6 +404,15 @@ export interface ClusterView {
   persistentVolumeClaims?: ClaimView[] | null
   persistentVolumes?: VolumeView[] | null
   storageClasses?: StorageClassView[] | null
+  resourceQuotas?: QuotaView[] | null
+  limitRanges?: LimitRangeView[] | null
+  horizontalPodAutoscalers?: HPAView[] | null
+  ingresses?: IngressView[] | null
+  networkPolicies?: NetPolView[] | null
+  serviceAccounts?: NamedView[] | null
+  roles?: NamedView[] | null
+  roleBindings?: BindingView[] | null
+  helmReleases?: ReleaseView[] | null
   events: SimEvent[]
   files: string[]
 }

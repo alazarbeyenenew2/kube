@@ -74,7 +74,11 @@ var valueFlags = map[string]string{
 	"--limits": "limits", "--requests": "requests", "--tcp": "tcp", "--dry-run": "dry-run",
 	"--grace-period": "grace-period", "--sort-by": "sort-by", "--field-selector": "field-selector",
 	"--context": "context", "--revision": "revision", "--min": "min", "--max": "max", "--cpu-percent": "cpu-percent",
-	"--clusterip": "clusterip",
+	"--clusterip": "clusterip", "--hard": "hard",
+	"--as": "as", "--as-group": "as-group", "--class": "class", "--rule": "rule", "--default-backend": "default-backend", "--annotation": "annotation",
+	"--verb": "verb", "--resource": "resource", "--resource-name": "resource-name", "--role": "role", "--clusterrole": "clusterrole",
+	"--user": "user", "--group": "group", "--serviceaccount": "serviceaccount", "--subresource": "subresource", "--cert": "cert", "--key": "key",
+	"--duration": "duration", "--timeout": "timeout",
 }
 
 var boolFlags = map[string]string{
@@ -84,7 +88,8 @@ var boolFlags = map[string]string{
 	"-i": "stdin", "-t": "tty", "-it": "stdin", "-ti": "stdin", "--stdin": "stdin", "--tty": "tty",
 	"--all": "all", "-h": "help", "--help": "help", "-p": "previous", "--previous": "previous",
 	"--rm": "rm", "--current": "current", "--minify": "minify", "--no-headers": "no-headers",
-	"--short": "short", "--recursive": "recursive",
+	"--short": "short", "--recursive": "recursive", "--containers": "containers",
+	"--list": "list", "--ignore-daemonsets": "ignore-daemonsets", "--delete-emptydir-data": "delete-emptydir-data",
 }
 
 // ParseArgs separates flags from positional arguments.
@@ -242,6 +247,18 @@ var resourceAliases = map[string]string{
 	"persistentvolume": "persistentvolumes", "persistentvolumes": "persistentvolumes", "pv": "persistentvolumes",
 	"storageclass": "storageclasses", "storageclasses": "storageclasses", "sc": "storageclasses",
 	"storageclass.storage.k8s.io": "storageclasses", "storageclasses.storage.k8s.io": "storageclasses",
+	"resourcequota": "resourcequotas", "resourcequotas": "resourcequotas", "quota": "resourcequotas",
+	"limitrange": "limitranges", "limitranges": "limitranges", "limits": "limitranges",
+	"horizontalpodautoscaler": "horizontalpodautoscalers", "horizontalpodautoscalers": "horizontalpodautoscalers", "hpa": "horizontalpodautoscalers",
+	"horizontalpodautoscalers.autoscaling": "horizontalpodautoscalers",
+	"ingress":                              "ingresses", "ingresses": "ingresses", "ing": "ingresses", "ingresses.networking.k8s.io": "ingresses",
+	"ingressclass": "ingressclasses", "ingressclasses": "ingressclasses",
+	"serviceaccount": "serviceaccounts", "serviceaccounts": "serviceaccounts", "sa": "serviceaccounts",
+	"role": "roles", "roles": "roles",
+	"clusterrole": "clusterroles", "clusterroles": "clusterroles",
+	"rolebinding": "rolebindings", "rolebindings": "rolebindings",
+	"clusterrolebinding": "clusterrolebindings", "clusterrolebindings": "clusterrolebindings",
+	"networkpolicy": "networkpolicies", "networkpolicies": "networkpolicies", "netpol": "networkpolicies",
 	"all": "all",
 }
 
@@ -250,19 +267,30 @@ var resourceForKind = map[string]string{
 	"Pod": "pods", "Deployment": "deployments", "Service": "services", "ConfigMap": "configmaps", "Secret": "secrets",
 	"Namespace": "namespaces", "StatefulSet": "statefulsets", "PersistentVolumeClaim": "persistentvolumeclaims",
 	"PersistentVolume": "persistentvolumes", "StorageClass": "storageclasses",
+	"ResourceQuota": "resourcequotas", "LimitRange": "limitranges",
+	"HorizontalPodAutoscaler": "horizontalpodautoscalers", "Ingress": "ingresses", "IngressClass": "ingressclasses",
+	"ServiceAccount": "serviceaccounts", "Role": "roles", "ClusterRole": "clusterroles", "RoleBinding": "rolebindings",
+	"ClusterRoleBinding": "clusterrolebindings", "NetworkPolicy": "networkpolicies",
 }
 
 // clusterScoped resources have no namespace.
-var clusterScoped = map[string]bool{"nodes": true, "namespaces": true, "persistentvolumes": true, "storageclasses": true}
+var clusterScoped = map[string]bool{"nodes": true, "namespaces": true, "persistentvolumes": true, "storageclasses": true,
+	"ingressclasses": true, "clusterroles": true, "clusterrolebindings": true}
 
 var kindOf = map[string]string{
 	"pods": "Pod", "deployments": "Deployment", "replicasets": "ReplicaSet", "services": "Service",
 	"configmaps": "ConfigMap", "secrets": "Secret", "namespaces": "Namespace", "nodes": "Node",
 	"endpoints": "Endpoints", "events": "Event", "statefulsets": "StatefulSet", "persistentvolumeclaims": "PersistentVolumeClaim",
 	"persistentvolumes": "PersistentVolume", "storageclasses": "StorageClass",
+	"resourcequotas": "ResourceQuota", "limitranges": "LimitRange",
+	"horizontalpodautoscalers": "HorizontalPodAutoscaler", "ingresses": "Ingress", "ingressclasses": "IngressClass",
+	"serviceaccounts": "ServiceAccount", "roles": "Role", "clusterroles": "ClusterRole", "rolebindings": "RoleBinding",
+	"clusterrolebindings": "ClusterRoleBinding", "networkpolicies": "NetworkPolicy",
 }
 
-var groupSuffix = map[string]string{"deployments": ".apps", "replicasets": ".apps", "statefulsets": ".apps", "storageclasses": ".storage.k8s.io"}
+var groupSuffix = map[string]string{"deployments": ".apps", "replicasets": ".apps", "statefulsets": ".apps", "storageclasses": ".storage.k8s.io",
+	"horizontalpodautoscalers": ".autoscaling", "ingresses": ".networking.k8s.io", "ingressclasses": ".networking.k8s.io", "networkpolicies": ".networking.k8s.io",
+	"roles": ".rbac.authorization.k8s.io", "clusterroles": ".rbac.authorization.k8s.io", "rolebindings": ".rbac.authorization.k8s.io", "clusterrolebindings": ".rbac.authorization.k8s.io"}
 
 func singular(res string) string {
 	return strings.ToLower(kindOf[res])
@@ -303,5 +331,5 @@ func splitTypeName(pos []string) (string, []string, error) {
 }
 
 func unknownResource(t string) error {
-	return fmt.Errorf("error: the server doesn't have a resource type %q\nSupported in this simulator: pods, deployments, replicasets, statefulsets, services, endpoints, configmaps, secrets,\npersistentvolumeclaims (pvc), persistentvolumes (pv), storageclasses (sc), namespaces, nodes, events", t)
+	return fmt.Errorf("error: the server doesn't have a resource type %q\nSupported in this simulator: pods, deployments, replicasets, statefulsets, services, endpoints, configmaps, secrets,\npersistentvolumeclaims (pvc), persistentvolumes (pv), storageclasses (sc), resourcequotas (quota), limitranges (limits),\nhorizontalpodautoscalers (hpa), ingresses (ing), ingressclasses, networkpolicies (netpol), serviceaccounts (sa),\nroles, rolebindings, clusterroles, clusterrolebindings, namespaces, nodes, events", t)
 }

@@ -9,7 +9,8 @@ const path = [
   ['Services & networking', 'Stable names, selectors, DNS and port debugging'],
   ['Configuration & Secrets', 'ConfigMaps, Secrets and config troubleshooting'],
   ['Storage & StatefulSets', 'Volumes, PersistentVolumeClaims, StorageClasses and stateful workloads'],
-  ['…and on to production', 'RBAC, Ingress, Helm, observability and a capstone'],
+  ['Namespaces & resources', 'Namespaces, requests and limits, quotas and OOM troubleshooting'],
+  ['…and on to production', 'Health checks, Ingress, RBAC, Helm, observability and a capstone'],
 ]
 
 const demo = [

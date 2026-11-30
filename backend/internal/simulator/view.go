@@ -8,23 +8,32 @@ import (
 // View is the read-only snapshot the Cluster Explorer renders. Secret values
 // are never included — only key names.
 type View struct {
-	Tick           int64              `json:"tick"`
-	Namespace      string             `json:"namespace"`
-	Settled        bool               `json:"settled"`
-	Namespaces     []string           `json:"namespaces"`
-	Nodes          []NodeView         `json:"nodes"`
-	Pods           []PodView          `json:"pods"`
-	Deployments    []DeploymentView   `json:"deployments"`
-	ReplicaSets    []ReplicaSetView   `json:"replicaSets"`
-	Services       []ServiceView      `json:"services"`
-	ConfigMaps     []DataView         `json:"configMaps"`
-	Secrets        []DataView         `json:"secrets"`
-	StatefulSets   []StatefulSetView  `json:"statefulSets"`
-	Claims         []ClaimView        `json:"persistentVolumeClaims"`
-	Volumes        []VolumeView       `json:"persistentVolumes"`
-	StorageClasses []StorageClassView `json:"storageClasses"`
-	Events         []Event            `json:"events"`
-	Files          []string           `json:"files"`
+	Tick            int64              `json:"tick"`
+	Namespace       string             `json:"namespace"`
+	Settled         bool               `json:"settled"`
+	Namespaces      []string           `json:"namespaces"`
+	Nodes           []NodeView         `json:"nodes"`
+	Pods            []PodView          `json:"pods"`
+	Deployments     []DeploymentView   `json:"deployments"`
+	ReplicaSets     []ReplicaSetView   `json:"replicaSets"`
+	Services        []ServiceView      `json:"services"`
+	ConfigMaps      []DataView         `json:"configMaps"`
+	Secrets         []DataView         `json:"secrets"`
+	StatefulSets    []StatefulSetView  `json:"statefulSets"`
+	Claims          []ClaimView        `json:"persistentVolumeClaims"`
+	Volumes         []VolumeView       `json:"persistentVolumes"`
+	StorageClasses  []StorageClassView `json:"storageClasses"`
+	Quotas          []QuotaView        `json:"resourceQuotas"`
+	LimitRanges     []LimitRangeView   `json:"limitRanges"`
+	HPAs            []HPAView          `json:"horizontalPodAutoscalers"`
+	Ingresses       []IngressView      `json:"ingresses"`
+	NetworkPolicies []NetPolView       `json:"networkPolicies"`
+	ServiceAccounts []NamedView        `json:"serviceAccounts"`
+	Roles           []NamedView        `json:"roles"`
+	RoleBindings    []BindingView      `json:"roleBindings"`
+	Releases        []ReleaseView      `json:"helmReleases"`
+	Events          []Event            `json:"events"`
+	Files           []string           `json:"files"`
 }
 
 type NodeView struct {
@@ -93,6 +102,74 @@ type VolumeView struct {
 	StorageClass  string `json:"storageClass"`
 	Node          string `json:"node"`
 	Files         int    `json:"files"`
+}
+
+type QuotaItemView struct {
+	Resource string `json:"resource"`
+	Used     string `json:"used"`
+	Hard     string `json:"hard"`
+	Full     bool   `json:"full"`
+}
+
+type QuotaView struct {
+	Name      string          `json:"name"`
+	Namespace string          `json:"namespace"`
+	Items     []QuotaItemView `json:"items"`
+}
+
+type LimitRangeView struct {
+	Name      string           `json:"name"`
+	Namespace string           `json:"namespace"`
+	Limits    []LimitRangeItem `json:"limits"`
+}
+
+type HPAView struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	Target    string `json:"target"`
+	Metrics   string `json:"metrics"`
+	Min       int    `json:"min"`
+	Max       int    `json:"max"`
+	Current   int    `json:"current"`
+	Desired   int    `json:"desired"`
+	Problem   string `json:"problem,omitempty"`
+}
+
+type IngressRouteView struct {
+	Host    string `json:"host"`
+	Path    string `json:"path"`
+	Service string `json:"service"`
+	Port    string `json:"port"`
+	Ready   bool   `json:"ready"`
+}
+
+type IngressView struct {
+	Name      string             `json:"name"`
+	Namespace string             `json:"namespace"`
+	Class     string             `json:"class"`
+	Address   string             `json:"address"`
+	TLS       []string           `json:"tls"`
+	Routes    []IngressRouteView `json:"routes"`
+}
+
+type NetPolView struct {
+	Name        string            `json:"name"`
+	Namespace   string            `json:"namespace"`
+	PodSelector map[string]string `json:"podSelector"`
+	Types       []string          `json:"types"`
+	Selected    int               `json:"selected"`
+}
+
+type NamedView struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+}
+
+type BindingView struct {
+	Name      string   `json:"name"`
+	Namespace string   `json:"namespace"`
+	Role      string   `json:"role"`
+	Subjects  []string `json:"subjects"`
 }
 
 type StorageClassView struct {
@@ -236,6 +313,79 @@ func (c *Cluster) View() View {
 	for _, sc := range c.StorageClassList() {
 		v.StorageClasses = append(v.StorageClasses, StorageClassView{sc.Metadata.Name, sc.Provisioner, sc.IsDefault(), sc.ReclaimPolicy, sc.VolumeBindingMode})
 	}
+	for _, q := range c.QuotasIn("") {
+		v.Quotas = append(v.Quotas, QuotaView{q.Metadata.Name, q.Metadata.Namespace, c.quotaSummary(q)})
+	}
+	for _, l := range c.LimitRangesIn("") {
+		v.LimitRanges = append(v.LimitRanges, LimitRangeView{l.Metadata.Name, l.Metadata.Namespace, l.Limits})
+	}
+	for _, h := range c.HPAsIn("") {
+		hv := HPAView{Name: h.Metadata.Name, Namespace: h.Metadata.Namespace, Target: h.Spec.ScaleTargetRef.Kind + "/" + h.Spec.ScaleTargetRef.Name,
+			Metrics: h.targets(), Min: h.minReplicas(), Max: h.Spec.MaxReplicas, Current: h.Status.CurrentReplicas, Desired: h.Status.DesiredReplicas}
+		for _, cd := range h.Status.Conditions {
+			if cd.Status == "False" && cd.Type != "ScalingLimited" {
+				hv.Problem = cd.Message
+			}
+		}
+		v.HPAs = append(v.HPAs, hv)
+	}
+	for _, ing := range c.IngressesIn("") {
+		iv := IngressView{Name: ing.Metadata.Name, Namespace: ing.Metadata.Namespace, Class: orDefault(c.ingressClassOf(ing), "<none>"), Address: c.IngressAddress(ing), TLS: []string{}, Routes: []IngressRouteView{}}
+		for _, t := range ing.Spec.TLS {
+			iv.TLS = append(iv.TLS, t.Hosts...)
+		}
+		for _, r := range ing.Spec.Rules {
+			if r.HTTP == nil {
+				continue
+			}
+			for _, hp := range r.HTTP.Paths {
+				rv := IngressRouteView{Host: orDefault(r.Host, "*"), Path: orDefault(hp.Path, "/")}
+				if b := hp.Backend.Service; b != nil {
+					rv.Service = b.Name
+					rv.Port = orDefault(b.Port.Name, itoa(b.Port.Number))
+					if s := c.Service(ing.Metadata.Namespace, b.Name); s != nil {
+						rv.Ready = len(c.Endpoints(s)) > 0
+					}
+				}
+				iv.Routes = append(iv.Routes, rv)
+			}
+		}
+		v.Ingresses = append(v.Ingresses, iv)
+	}
+	for _, np := range c.NetworkPoliciesIn("") {
+		in, eg := np.types()
+		nv := NetPolView{Name: np.Metadata.Name, Namespace: np.Metadata.Namespace, PodSelector: np.Spec.PodSelector.MatchLabels, Types: []string{}}
+		if in {
+			nv.Types = append(nv.Types, "Ingress")
+		}
+		if eg {
+			nv.Types = append(nv.Types, "Egress")
+		}
+		for _, p := range c.PodsIn(np.Metadata.Namespace) {
+			if selectorSelects(&np.Spec.PodSelector, p.Metadata.Labels) {
+				nv.Selected++
+			}
+		}
+		v.NetworkPolicies = append(v.NetworkPolicies, nv)
+	}
+	for _, sa := range c.ServiceAccountsIn("") {
+		v.ServiceAccounts = append(v.ServiceAccounts, NamedView{sa.Metadata.Name, sa.Metadata.Namespace})
+	}
+	for _, r := range c.RolesIn("") {
+		v.Roles = append(v.Roles, NamedView{r.Metadata.Name, r.Metadata.Namespace})
+	}
+	for _, b := range c.RoleBindingsIn("") {
+		bv := BindingView{Name: b.Metadata.Name, Namespace: b.Metadata.Namespace, Role: b.RoleRef.Kind + "/" + b.RoleRef.Name, Subjects: []string{}}
+		for _, s := range b.Subjects {
+			n := s.Kind + " " + s.Name
+			if s.Kind == "ServiceAccount" {
+				n = "ServiceAccount " + orDefault(s.Namespace, b.Metadata.Namespace) + "/" + s.Name
+			}
+			bv.Subjects = append(bv.Subjects, n)
+		}
+		v.RoleBindings = append(v.RoleBindings, bv)
+	}
+	v.Releases = c.releaseViews()
 	evs := c.Events
 	if len(evs) > 60 {
 		evs = evs[len(evs)-60:]

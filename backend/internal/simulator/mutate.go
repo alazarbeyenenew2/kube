@@ -152,6 +152,9 @@ func (c *Cluster) cmdRun(a *Args) (string, error) {
 	if err := c.checkCapacity(); err != nil {
 		return "", errf("error: %v", err)
 	}
+	if err := c.admitPod(p); err != nil {
+		return "", errf("Error from server (Forbidden): %v", err)
+	}
 	c.initPodStatus(p)
 	c.Pods[key(ns, name)] = p
 	return emit(a, c.PodManifest(p), "pod/"+name, "created", false)
@@ -235,6 +238,9 @@ func (c *Cluster) cmdCreate(a *Args) (string, error) {
 		if err := c.checkCapacity(); err != nil {
 			return "", errf("error: %v", err)
 		}
+		if err := c.admitCount(ns, "deployments", name); err != nil {
+			return "", err
+		}
 		c.Deployments[key(ns, name)] = d
 		return emit(a, c.DeploymentManifest(d), "deployment.apps/"+name, "created", false)
 	case "namespace", "ns":
@@ -276,12 +282,18 @@ func (c *Cluster) cmdCreate(a *Args) (string, error) {
 		if c.ConfigMap(ns, name) != nil {
 			return "", alreadyExists("configmaps", name)
 		}
+		if err := c.admitCount(ns, "configmaps", name); err != nil {
+			return "", err
+		}
 		c.ConfigMaps[key(ns, name)] = cm
 		return emit(a, c.ConfigMapManifest(cm), "configmap/"+name, "created", false)
 	case "secret":
 		if len(a.Pos) < 3 || a.Pos[1] != "generic" {
-			if len(a.Pos) >= 2 && (a.Pos[1] == "tls" || a.Pos[1] == "docker-registry") {
-				return "", errf("error: 'kubectl create secret %s' is not supported by the simulator yet; use 'secret generic'", a.Pos[1])
+			if len(a.Pos) >= 3 && a.Pos[1] == "tls" {
+				return c.cmdCreateTLSSecret(a, ns, dry)
+			}
+			if len(a.Pos) >= 2 && a.Pos[1] == "docker-registry" {
+				return "", errf("error: 'kubectl create secret docker-registry' is not supported by the simulator; the lab's registry needs no credentials")
 			}
 			return "", errf("error: usage: kubectl create secret generic NAME --from-literal=key=value")
 		}
@@ -302,6 +314,9 @@ func (c *Cluster) cmdCreate(a *Args) (string, error) {
 		}
 		if c.Secret(ns, name) != nil {
 			return "", alreadyExists("secrets", name)
+		}
+		if err := c.admitCount(ns, "secrets", name); err != nil {
+			return "", err
 		}
 		c.Secrets[key(ns, name)] = s
 		return emit(a, c.SecretManifest(s), "secret/"+name, "created", false)
@@ -349,13 +364,22 @@ func (c *Cluster) cmdCreate(a *Args) (string, error) {
 		if c.Service(ns, name) != nil {
 			return "", alreadyExists("services", name)
 		}
+		if err := c.admitCount(ns, "services", name); err != nil {
+			return "", err
+		}
 		c.assignServiceIPs(s)
 		c.Services[key(ns, name)] = s
 		return emit(a, c.ServiceManifest(s), "service/"+name, "created", false)
+	case "quota", "resourcequota":
+		return c.cmdCreateQuota(a, ns, dry)
+	case "ingress", "ing":
+		return c.cmdCreateIngress(a, ns, dry)
+	case "serviceaccount", "sa", "role", "clusterrole", "rolebinding", "clusterrolebinding", "token":
+		return c.cmdCreateRBAC(sub, a, ns, dry)
 	case "pod", "pods":
 		return "", errf("error: 'kubectl create pod' does not exist. Use 'kubectl run NAME --image=IMAGE' or 'kubectl apply -f pod.yaml'")
 	}
-	return "", errf("error: unknown resource type %q for create. Supported: deployment, namespace, configmap, secret generic, service, or -f FILE", sub)
+	return "", errf("error: unknown resource type %q for create. Supported: deployment, namespace, configmap, secret generic|tls, service, quota, ingress, serviceaccount, role, clusterrole, rolebinding, clusterrolebinding, token, or -f FILE", sub)
 }
 
 func (c *Cluster) literalData(a *Args) (map[string]string, error) {
@@ -520,6 +544,50 @@ func (c *Cluster) namesOf(res, ns string) []string {
 		for _, s := range c.StorageClassList() {
 			out = append(out, s.Metadata.Name)
 		}
+	case "resourcequotas":
+		for _, q := range c.QuotasIn(ns) {
+			out = append(out, q.Metadata.Name)
+		}
+	case "limitranges":
+		for _, l := range c.LimitRangesIn(ns) {
+			out = append(out, l.Metadata.Name)
+		}
+	case "horizontalpodautoscalers":
+		for _, h := range c.HPAsIn(ns) {
+			out = append(out, h.Metadata.Name)
+		}
+	case "ingresses":
+		for _, i := range c.IngressesIn(ns) {
+			out = append(out, i.Metadata.Name)
+		}
+	case "ingressclasses":
+		for _, i := range c.IngressClassList() {
+			out = append(out, i.Metadata.Name)
+		}
+	case "networkpolicies":
+		for _, n := range c.NetworkPoliciesIn(ns) {
+			out = append(out, n.Metadata.Name)
+		}
+	case "serviceaccounts":
+		for _, sa := range c.ServiceAccountsIn(ns) {
+			out = append(out, sa.Metadata.Name)
+		}
+	case "roles":
+		for _, r := range c.RolesIn(ns) {
+			out = append(out, r.Metadata.Name)
+		}
+	case "rolebindings":
+		for _, r := range c.RoleBindingsIn(ns) {
+			out = append(out, r.Metadata.Name)
+		}
+	case "clusterroles":
+		for _, r := range c.ClusterRoleList() {
+			out = append(out, r.Metadata.Name)
+		}
+	case "clusterrolebindings":
+		for _, r := range c.ClusterRoleBindingList() {
+			out = append(out, r.Metadata.Name)
+		}
 	}
 	return out
 }
@@ -576,6 +644,55 @@ func (c *Cluster) metaOf(res, ns, name string) *ObjectMeta {
 	case "storageclasses":
 		if s := c.StorageClass(name); s != nil {
 			return &s.Metadata
+		}
+	case "resourcequotas":
+		if q := c.Quota(ns, name); q != nil {
+			return &q.Metadata
+		}
+	case "limitranges":
+		if l := c.LimitRange(ns, name); l != nil {
+			return &l.Metadata
+		}
+	case "horizontalpodautoscalers":
+		if h := c.HPA(ns, name); h != nil {
+			return &h.Metadata
+		}
+	case "ingresses":
+		if i := c.Ingress(ns, name); i != nil {
+			return &i.Metadata
+		}
+	case "ingressclasses":
+		if i := c.IngressClasses[name]; i != nil {
+			return &i.Metadata
+		}
+	case "networkpolicies":
+		if n := c.NetworkPolicy(ns, name); n != nil {
+			return &n.Metadata
+		}
+	case "serviceaccounts":
+		if sa := c.ServiceAccounts[key(ns, name)]; sa != nil {
+			return &sa.Metadata
+		}
+		if sa := c.ServiceAccount(ns, name); sa != nil {
+			// The implicit default account: materialise it so labels stick.
+			c.ServiceAccounts[key(ns, name)] = sa
+			return &sa.Metadata
+		}
+	case "roles":
+		if r := c.Role(ns, name); r != nil {
+			return &r.Metadata
+		}
+	case "rolebindings":
+		if r := c.RoleBinding(ns, name); r != nil {
+			return &r.Metadata
+		}
+	case "clusterroles":
+		if r := c.ClusterRoles[name]; r != nil {
+			return &r.Metadata
+		}
+	case "clusterrolebindings":
+		if r := c.ClusterRoleBindings[name]; r != nil {
+			return &r.Metadata
 		}
 	}
 	return nil
@@ -640,6 +757,71 @@ func (c *Cluster) deleteOne(res, ns, name string) (string, error) {
 			return "", notFound(res, name)
 		}
 		delete(c.StorageClasses, name)
+	case "resourcequotas":
+		if c.Quota(ns, name) == nil {
+			return "", notFound(res, name)
+		}
+		delete(c.ResourceQuotas, key(ns, name))
+	case "limitranges":
+		if c.LimitRange(ns, name) == nil {
+			return "", notFound(res, name)
+		}
+		delete(c.LimitRanges, key(ns, name))
+	case "horizontalpodautoscalers":
+		if c.HPA(ns, name) == nil {
+			return "", notFound(res, name)
+		}
+		delete(c.HPAs, key(ns, name))
+	case "ingresses":
+		if c.Ingress(ns, name) == nil {
+			return "", notFound(res, name)
+		}
+		delete(c.Ingresses, key(ns, name))
+	case "ingressclasses":
+		if c.IngressClasses[name] == nil {
+			return "", notFound(res, name)
+		}
+		delete(c.IngressClasses, name)
+	case "networkpolicies":
+		if c.NetworkPolicy(ns, name) == nil {
+			return "", notFound(res, name)
+		}
+		delete(c.NetworkPolicies, key(ns, name))
+	case "serviceaccounts":
+		if c.ServiceAccount(ns, name) == nil {
+			return "", notFound(res, name)
+		}
+		// Deleting "default" works, but the controller recreates it at once.
+		delete(c.ServiceAccounts, key(ns, name))
+	case "roles":
+		if c.Role(ns, name) == nil {
+			return "", notFound(res, name)
+		}
+		delete(c.Roles, key(ns, name))
+	case "rolebindings":
+		if c.RoleBinding(ns, name) == nil {
+			return "", notFound(res, name)
+		}
+		delete(c.RoleBindings, key(ns, name))
+	case "clusterroles", "clusterrolebindings":
+		var meta *ObjectMeta
+		if res == "clusterroles" && c.ClusterRoles[name] != nil {
+			meta = &c.ClusterRoles[name].Metadata
+		}
+		if res == "clusterrolebindings" && c.ClusterRoleBindings[name] != nil {
+			meta = &c.ClusterRoleBindings[name].Metadata
+		}
+		if meta == nil {
+			return "", notFound(res, name)
+		}
+		if isBuiltin(*meta) {
+			return "", errf("Error from server (Forbidden): %s %q is a default object of the cluster and can't be deleted in the lab", res, name)
+		}
+		if res == "clusterroles" {
+			delete(c.ClusterRoles, name)
+		} else {
+			delete(c.ClusterRoleBindings, name)
+		}
 	case "namespaces":
 		if !c.namespaceExists(name) {
 			return "", notFound(res, name)
@@ -686,6 +868,51 @@ func (c *Cluster) deleteOne(res, ns, name string) (string, error) {
 		for k, v := range c.PersistentVolumeClaims {
 			if v.Metadata.Namespace == name {
 				delete(c.PersistentVolumeClaims, k)
+			}
+		}
+		for k, v := range c.ResourceQuotas {
+			if v.Metadata.Namespace == name {
+				delete(c.ResourceQuotas, k)
+			}
+		}
+		for k, v := range c.LimitRanges {
+			if v.Metadata.Namespace == name {
+				delete(c.LimitRanges, k)
+			}
+		}
+		for k, v := range c.HPAs {
+			if v.Metadata.Namespace == name {
+				delete(c.HPAs, k)
+			}
+		}
+		for k, v := range c.Ingresses {
+			if v.Metadata.Namespace == name {
+				delete(c.Ingresses, k)
+			}
+		}
+		for k, v := range c.NetworkPolicies {
+			if v.Metadata.Namespace == name {
+				delete(c.NetworkPolicies, k)
+			}
+		}
+		for k, v := range c.ServiceAccounts {
+			if v.Metadata.Namespace == name {
+				delete(c.ServiceAccounts, k)
+			}
+		}
+		for k, v := range c.Roles {
+			if v.Metadata.Namespace == name {
+				delete(c.Roles, k)
+			}
+		}
+		for k, v := range c.RoleBindings {
+			if v.Metadata.Namespace == name {
+				delete(c.RoleBindings, k)
+			}
+		}
+		for k, v := range c.HelmReleases {
+			if v.Namespace == name {
+				delete(c.HelmReleases, k)
 			}
 		}
 		delete(c.Namespaces, name)
@@ -853,6 +1080,9 @@ func (c *Cluster) cmdExpose(a *Args) (string, error) {
 	if c.Service(ns, svcName) != nil {
 		return "", alreadyExists("services", svcName)
 	}
+	if err := c.admitCount(ns, "services", svcName); err != nil {
+		return "", err
+	}
 	c.assignServiceIPs(s)
 	c.Services[key(ns, svcName)] = s
 	return emit(a, c.ServiceManifest(s), "service/"+svcName, "exposed", false)
@@ -899,7 +1129,7 @@ func (c *Cluster) bumpTemplate(d *Deployment, cause string) {
 
 func (c *Cluster) cmdSet(a *Args) (string, error) {
 	if len(a.Pos) == 0 {
-		return "", errf("error: expected 'set image', 'set env' or 'set resources'")
+		return "", errf("error: expected 'set image', 'set env', 'set resources' or 'set serviceaccount'")
 	}
 	switch a.Pos[0] {
 	case "image":
@@ -997,6 +1227,24 @@ func (c *Cluster) cmdSet(a *Args) (string, error) {
 		}
 		c.bumpTemplate(d, "")
 		return "deployment.apps/" + d.Metadata.Name + " env updated", nil
+	case "serviceaccount", "sa":
+		d, rest, err := c.targetDeployment(a, a.Pos[1:])
+		if err != nil {
+			return "", err
+		}
+		if len(rest) != 1 {
+			return "", errf("error: usage: kubectl set serviceaccount deployment/NAME SERVICEACCOUNT")
+		}
+		sa := rest[0]
+		if c.ServiceAccount(d.Metadata.Namespace, sa) == nil {
+			return "", errf("Error from server (NotFound): serviceaccounts %q not found", sa)
+		}
+		if d.Spec.Template.Spec.ServiceAccountName == sa {
+			return "deployment.apps/" + d.Metadata.Name + " serviceaccount unchanged", nil
+		}
+		d.Spec.Template.Spec.ServiceAccountName = sa
+		c.bumpTemplate(d, "")
+		return "deployment.apps/" + d.Metadata.Name + " serviceaccount updated", nil
 	case "resources":
 		d, _, err := c.targetDeployment(a, a.Pos[1:])
 		if err != nil {
@@ -1111,7 +1359,11 @@ func (c *Cluster) cmdRollout(a *Args) (string, error) {
 			}
 			if c.rolloutStuck(d) && i >= 3 {
 				lines = append(lines, fmt.Sprintf("error: deployment %q exceeded its progress deadline", name))
-				return "", errf("%s\nHint: inspect the new Pods with 'kubectl get pods' and 'kubectl describe pod <name>'.", strings.Join(lines, "\n"))
+				hint := "Hint: inspect the new Pods with 'kubectl get pods' and 'kubectl describe pod <name>'."
+				if cur := c.currentReplicaSet(d); cur != nil && cur.CreateError != "" {
+					hint = "Hint: the ReplicaSet can't create Pods — see 'kubectl describe replicaset " + cur.Metadata.Name + "':\n  " + cur.CreateError
+				}
+				return "", errf("%s\n%s", strings.Join(lines, "\n"), hint)
 			}
 			c.Advance()
 		}

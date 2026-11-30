@@ -1,15 +1,559 @@
 id: m13-production
 title: Production deployment project
-goal: Deploy and operate a complete multi-service application.
-summary: "A capstone: frontend, API, database and worker with config, probes, scaling and safe rollouts."
-coming_soon: true
-planned:
-  - "Project brief"
-  - "Namespaces and configuration"
-  - "Database with persistent storage"
-  - "API and frontend Deployments with probes"
-  - "Ingress and autoscaling"
-  - "Rolling update and rollback drill"
-  - "Final validation"
-lessons: []
-challenges: []
+goal: Combine everything into a realistic microservices deployment, then operate it.
+summary: "A capstone: deploy Kubelab Bank (gateway, auth, transactions, notifications, PostgreSQL, Redis, RabbitMQ) with configuration, storage, probes, resources, Ingress, autoscaling and RBAC, then run a release and an incident drill."
+coming_soon: false
+planned: []
+lessons:
+  - id: project-brief
+    title: The project and its configuration
+    est_minutes: 14
+    body:
+      summary: Meet Kubelab Bank, plan its Kubernetes objects, and create its namespace, configuration and secrets.
+      objectives:
+        - Map an application architecture to Kubernetes objects
+        - Decide what goes in a ConfigMap and what goes in a Secret
+        - Create the namespace and configuration for the project
+      lab_template: bank-start
+      sections:
+        - type: markdown
+          title: Kubelab Bank
+          content: |
+            Kubelab Bank is a small set of Go microservices:
+
+            | Component | Image | Talks to | Kubernetes objects |
+            |---|---|---|---|
+            | **gateway** | `kubelab/api-gateway:1.0` | auth, transactions | Deployment, Service, Ingress, HPA |
+            | **auth** | `kubelab/auth-service:1.0` | PostgreSQL, Redis | Deployment, Service |
+            | **transactions** | `kubelab/transaction-service:1.0` | PostgreSQL, RabbitMQ | Deployment, Service |
+            | **notifications** | `kubelab/notification-service:1.0` | RabbitMQ, the API (reads ConfigMaps) | Deployment, Service, ServiceAccount + Role |
+            | **PostgreSQL** | `postgres:16` | | StatefulSet, headless Service, PVC |
+            | **Redis** | `redis:7` | | Deployment, Service |
+            | **RabbitMQ** | `rabbitmq:3` | | Deployment, Service |
+
+            Every service exposes `/healthz` (liveness) and `/ready` (readiness: are my dependencies
+            reachable?) on port 8080, and finds the others through **cluster DNS** using the URLs in its
+            configuration.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart LR
+              U["users"] --> I["Ingress bank.example.com"] --> G["gateway"]
+              G --> A["auth"]
+              G --> T["transactions"]
+              A --> P[("PostgreSQL")]
+              A --> R[("Redis")]
+              T --> P
+              T --> Q[("RabbitMQ")]
+              Q --> N["notifications"]
+        - type: markdown
+          title: Configuration and secrets
+          content: |
+            Non-sensitive settings (service URLs, environment name) go in the **ConfigMap** `bank-config`;
+            every service imports it with `envFrom`. Passwords and signing keys go in the **Secret**
+            `bank-secrets`: `POSTGRES_PASSWORD` (for PostgreSQL), `DB_PASSWORD` (for the services that log in to
+            it) and `JWT_SECRET` (auth signs its tokens with it). In a real project the Secret would come from a
+            secret manager, not from the command line.
+        - type: terminal_exercise
+          id: bank-config
+          title: "Practice: namespace, ConfigMap and Secret"
+          instructions: |
+            Create the `bank` namespace, apply `bank-config.yaml`, and create `bank-secrets` with the three keys.
+          commands:
+            - kubectl create namespace bank
+            - kubectl apply -f bank-config.yaml
+            - kubectl create secret generic bank-secrets -n bank --from-literal=POSTGRES_PASSWORD=pg-lab-pass --from-literal=DB_PASSWORD=pg-lab-pass --from-literal=JWT_SECRET=jwt-lab-secret
+            - kubectl describe configmap bank-config -n bank
+          checks:
+            - type: namespace_exists
+              name: bank
+            - type: configmap_key
+              name: bank-config
+              namespace: bank
+              key: TRANSACTIONS_URL
+            - type: secret_key
+              name: bank-secrets
+              namespace: bank
+              key: JWT_SECRET
+      knowledge_check:
+        - id: q-where
+          kind: match
+          prompt: Where does each setting belong?
+          slots: ["AUTH_URL=http://auth:8080", "JWT_SECRET", "APP_ENV=production", "POSTGRES_PASSWORD"]
+          options: ["ConfigMap", "Secret"]
+          matches:
+            "AUTH_URL=http://auth:8080": ConfigMap
+            "JWT_SECRET": Secret
+            "APP_ENV=production": ConfigMap
+            "POSTGRES_PASSWORD": Secret
+        - id: q-stateful
+          kind: single
+          prompt: Which component needs a StatefulSet with a PersistentVolumeClaim?
+          options: ["gateway", "Redis used as a cache", "PostgreSQL", "notifications"]
+          answer: [2]
+
+  - id: data-tier
+    title: The data tier
+    est_minutes: 14
+    body:
+      summary: Run PostgreSQL with persistent storage, plus Redis and RabbitMQ, with probes and resources.
+      objectives:
+        - Deploy a database as a StatefulSet with a headless Service and per-Pod storage
+        - Read a Secret into a container's environment
+        - Give infrastructure components probes and resource settings
+      lab_template: bank-configured
+      sections:
+        - type: markdown
+          title: What's in data.yaml
+          content: |
+            - **PostgreSQL** is a StatefulSet (`postgres-0`) with a `volumeClaimTemplate`, so its data survives
+              restarts and rescheduling (module 6). Its password comes from `bank-secrets` with `secretKeyRef`.
+              A headless Service named `postgres` gives it a stable DNS name.
+            - **Redis** is a cache here, so a Deployment without a volume is fine: losing it costs only warm-up.
+            - **RabbitMQ** queues transaction events for the notifications service.
+            - Every container has a `tcpSocket` readiness probe and requests and limits (module 7).
+        - type: terminal_exercise
+          id: deploy-data
+          title: "Practice: deploy the data tier"
+          instructions: |
+            Apply `data.yaml` and wait until PostgreSQL's claim is bound and all three components are Ready.
+          commands:
+            - kubectl apply -f data.yaml
+            - kubectl get pods,pvc -n bank
+            - kubectl rollout status statefulset/postgres -n bank
+            - kubectl logs postgres-0 -n bank
+          checks:
+            - type: statefulset_ready
+              name: postgres
+              namespace: bank
+              expected: 1
+            - type: pvc_bound
+              name: data-postgres-0
+              namespace: bank
+            - type: deployment_healthy
+              name: redis
+              namespace: bank
+            - type: deployment_healthy
+              name: rabbitmq
+              namespace: bank
+        - type: callout
+          variant: usecase
+          title: Managed databases
+          content: |
+            Many teams run stateful dependencies outside the cluster (a cloud database, a managed message
+            broker) and keep only stateless services in Kubernetes. Running them in-cluster is fine when you
+            also own backups, upgrades and failover, usually with an operator.
+      knowledge_check:
+        - id: q-headless
+          kind: single
+          prompt: Why does PostgreSQL get a headless Service in this project?
+          options: ["It's cheaper", "StatefulSets use it for stable per-Pod DNS names such as postgres-0.postgres", "Headless Services are faster"]
+          answer: [1]
+
+  - id: backend-services
+    title: Services with probes and resources
+    est_minutes: 16
+    body:
+      summary: Deploy the three backend services and fix a configuration mistake from the logs.
+      objectives:
+        - Deploy services that read a ConfigMap and a Secret with envFrom
+        - Use readiness probes that reflect dependencies
+        - Diagnose a crash caused by missing configuration
+      lab_template: bank-data
+      sections:
+        - type: markdown
+          title: What's in services.yaml
+          content: |
+            Each of `auth`, `transactions` and `notifications` is a Deployment with two replicas and a
+            ClusterIP Service on port 8080:
+
+            - `envFrom` imports `bank-config` (and, where needed, `bank-secrets`) as environment variables.
+            - `readinessProbe` on `/ready`: Ready only while the service can reach its dependencies, so a
+              database outage takes replicas out of rotation instead of serving errors.
+            - `livenessProbe` on `/healthz`: restarts a hung process, but doesn't depend on anything external.
+            - Requests and limits so the scheduler can place them and quotas can account for them.
+        - type: terminal_exercise
+          id: deploy-services
+          title: "Practice: deploy and fix the backends"
+          instructions: |
+            Apply `services.yaml`. One of the services keeps crashing: its logs say which setting it's missing.
+            The value is in `bank-secrets`; add that Secret to the service's `envFrom` in `services.yaml` and
+            apply again.
+          commands:
+            - kubectl apply -f services.yaml
+            - kubectl get pods -n bank
+            - kubectl logs deployment/transactions -n bank
+            - kubectl apply -f services.yaml
+            - kubectl get pods -n bank
+          checks:
+            - type: deployment_healthy
+              name: auth
+              namespace: bank
+            - type: deployment_healthy
+              name: transactions
+              namespace: bank
+            - type: deployment_healthy
+              name: notifications
+              namespace: bank
+        - type: terminal_exercise
+          id: discovery
+          title: "Look: service discovery from the inside"
+          optional: true
+          instructions: |
+            The services find each other by name. Look at what auth logs about its connections, and resolve a
+            name from inside a Pod.
+          commands:
+            - kubectl logs deployment/auth -n bank
+            - kubectl exec deployment/auth -n bank -- nslookup postgres
+            - kubectl exec deployment/auth -n bank -- env
+      knowledge_check:
+        - id: q-ready-dep
+          kind: single
+          prompt: PostgreSQL restarts for a minute. With these probes, what happens to auth?
+          options:
+            - Its Pods are restarted in a loop
+            - Its Pods become not Ready and leave the Service until the database is back; nothing restarts
+            - Nothing; requests fail with 500
+          answer: [1]
+
+  - id: edge-scaling-access
+    title: External access, autoscaling and least privilege
+    est_minutes: 18
+    body:
+      summary: Put the gateway behind an Ingress, autoscale it, and give notifications only the API access it needs.
+      objectives:
+        - Expose the system through one Ingress host
+        - Autoscale the gateway on CPU
+        - Give a workload its own ServiceAccount with a minimal Role
+      lab_template: bank-services
+      sections:
+        - type: terminal_exercise
+          id: expose-gateway
+          title: "Practice: the front door"
+          instructions: |
+            Apply `gateway.yaml`, then route `bank.example.com` to the gateway Service (port 80) with an Ingress
+            named `bank` in `bank`, class `nginx`. Test both routes from your machine.
+          commands:
+            - kubectl apply -f gateway.yaml
+            - kubectl create ingress bank -n bank --class=nginx --rule="bank.example.com/*=gateway:80"
+            - curl http://bank.example.com/auth/login
+            - curl http://bank.example.com/transactions/recent
+          checks:
+            - type: http_get
+              url: http://bank.example.com/auth/login
+              value: '"service":"auth"'
+            - type: http_get
+              url: http://bank.example.com/transactions/recent
+              value: '"service":"transactions"'
+        - type: terminal_exercise
+          id: autoscale-gateway
+          title: "Practice: autoscale the gateway"
+          instructions: |
+            The gateway already requests CPU. Autoscale it between 2 and 5 replicas at 70% CPU.
+          commands:
+            - kubectl autoscale deployment gateway -n bank --min=2 --max=5 --cpu-percent=70
+            - kubectl get hpa -n bank
+          checks:
+            - type: hpa_config
+              name: gateway
+              namespace: bank
+              deployment: gateway
+              min: 2
+              expected: 5
+              value: "70"
+        - type: terminal_exercise
+          id: notifications-identity
+          title: "Practice: an identity for notifications"
+          instructions: |
+            notifications reads its message templates from ConfigMaps through the API. Give it a ServiceAccount
+            `notifications` that may `get`, `list` and `watch` ConfigMaps in `bank`, and nothing else, and run the
+            Deployment as it.
+          commands:
+            - kubectl create serviceaccount notifications -n bank
+            - kubectl create role configmap-reader -n bank --verb=get,list,watch --resource=configmaps
+            - kubectl create rolebinding notifications-configmaps -n bank --role=configmap-reader --serviceaccount=bank:notifications
+            - kubectl set serviceaccount deployment/notifications notifications -n bank
+            - kubectl auth can-i list secrets -n bank --as=system:serviceaccount:bank:notifications
+          checks:
+            - type: deployment_service_account
+              name: notifications
+              namespace: bank
+              value: notifications
+            - type: can_i
+              user: system:serviceaccount:bank:notifications
+              verb: list
+              api_resource: configmaps
+              namespace: bank
+              value: "yes"
+            - type: can_i
+              user: system:serviceaccount:bank:notifications
+              verb: list
+              api_resource: secrets
+              namespace: bank
+              value: "no"
+        - type: callout
+          variant: tip
+          title: Next steps for a real system
+          content: |
+            TLS on the Ingress with cert-manager, a default-deny NetworkPolicy with explicit allows between the
+            services, `restricted` Pod Security on the namespace, a PodDisruptionBudget per service, and
+            dashboards and alerts on the gateway's error rate and latency.
+      knowledge_check:
+        - id: q-one-ingress
+          kind: single
+          prompt: Why does only the gateway get an Ingress?
+          options: ["Ingress supports one Service per host", "The other services are internal; exposing only the gateway keeps one controlled entry point", "auth can't be exposed"]
+          answer: [1]
+
+  - id: release-drill
+    title: Rolling update and rollback drill
+    est_minutes: 14
+    body:
+      summary: Ship a bad release, watch Kubernetes contain it, investigate, and roll back.
+      objectives:
+        - See how readiness and rolling updates contain a broken release
+        - Find the cause with logs from the crashed container
+        - Roll back and verify recovery from the outside
+      lab_template: bank-live
+      sections:
+        - type: markdown
+          title: The drill
+          content: |
+            Version 1.1 of the transaction service is out. You'll deploy it, notice it crashes, and roll back,
+            the way you would in production. Watch what keeps users safe: the rolling update only removes old
+            Pods once new ones are **available**, so a release that never becomes Ready stops halfway while the
+            old replicas keep serving.
+        - type: terminal_exercise
+          id: drill
+          title: "Practice: deploy 1.1, then recover"
+          instructions: |
+            Update `transactions` to `kubelab/transaction-service:1.1`, check that the bank still answers,
+            find out why the new Pod fails, and roll back. Finish by confirming the rollout and the bank's
+            responses.
+          commands:
+            - kubectl set image deployment/transactions -n bank transactions=kubelab/transaction-service:1.1
+            - kubectl rollout status deployment/transactions -n bank
+            - kubectl get pods -n bank
+            - curl http://bank.example.com/transactions/recent
+            - kubectl logs <the-new-transactions-pod> -n bank --previous
+            - kubectl rollout undo deployment/transactions -n bank
+            - kubectl rollout history deployment/transactions -n bank
+          checks:
+            - type: deployment_image
+              name: transactions
+              namespace: bank
+              image: kubelab/transaction-service:1.0
+            - type: deployment_revision_min
+              name: transactions
+              namespace: bank
+              min: 3
+            - type: deployment_healthy
+              name: transactions
+              namespace: bank
+            - type: http_get
+              url: http://bank.example.com/transactions/recent
+              value: '"version":"1.0"'
+      knowledge_check:
+        - id: q-contain
+          kind: single
+          prompt: During the drill, why did users keep getting answers while 1.1 crashed?
+          options:
+            - The gateway retried requests on another cluster
+            - The rolling update kept the old Ready Pods, and the Service only sends traffic to Ready Pods
+            - Kubernetes automatically rolled back
+          answer: [1]
+
+challenges:
+  - id: bank-deploy
+    title: "Final project: deploy Kubelab Bank"
+    definition:
+      kind: lab
+      summary: Deploy the whole system into a clean cluster, make every workload healthy, and expose it.
+      description: |
+        You get a clean cluster with ingress-nginx and the team's starter manifests: `bank-config.yaml`,
+        `data.yaml`, `services.yaml` and `gateway.yaml`. They're **not quite complete**.
+
+        **Task:** deploy Kubelab Bank into the namespace **`bank`** so that:
+
+        1. `bank-secrets` holds `POSTGRES_PASSWORD`, `DB_PASSWORD` (the same value) and `JWT_SECRET`.
+        2. PostgreSQL (with a bound volume), Redis, RabbitMQ, auth, transactions, notifications and the gateway
+           are all Running and Ready.
+        3. `http://bank.example.com/auth/...` and `http://bank.example.com/transactions/...` answer from your
+           machine through an Ingress to the gateway.
+        4. The gateway is autoscaled between **2 and 5** replicas.
+        5. notifications runs as ServiceAccount **`notifications`**, which may read ConfigMaps in `bank` but not
+           Secrets.
+      lab_template: bank-blank
+      passing_score: 70
+      max_commands: 40
+      requirements:
+        - type: secret_key
+          name: bank-secrets
+          namespace: bank
+          key: DB_PASSWORD
+        - type: statefulset_ready
+          name: postgres
+          namespace: bank
+          expected: 1
+        - type: pvc_bound
+          name: data-postgres-0
+          namespace: bank
+        - type: deployment_healthy
+          name: redis
+          namespace: bank
+        - type: deployment_healthy
+          name: rabbitmq
+          namespace: bank
+        - type: deployment_healthy
+          name: auth
+          namespace: bank
+        - type: deployment_healthy
+          name: transactions
+          namespace: bank
+        - type: deployment_healthy
+          name: notifications
+          namespace: bank
+        - type: deployment_healthy
+          name: gateway
+          namespace: bank
+        - type: http_get
+          url: http://bank.example.com/auth/login
+          value: '"service":"auth"'
+        - type: http_get
+          url: http://bank.example.com/transactions/recent
+          value: '"service":"transactions"'
+        - type: hpa_config
+          name: gateway
+          namespace: bank
+          deployment: gateway
+          min: 2
+          expected: 5
+        - type: deployment_service_account
+          name: notifications
+          namespace: bank
+          value: notifications
+        - type: can_i
+          user: system:serviceaccount:bank:notifications
+          verb: get
+          api_resource: configmaps
+          namespace: bank
+          value: "yes"
+        - type: can_i
+          user: system:serviceaccount:bank:notifications
+          verb: get
+          api_resource: secrets
+          namespace: bank
+          value: "no"
+      hints:
+        - "Order matters: namespace, ConfigMap and Secret first, then the data tier, then the services, then the gateway and the Ingress. `kubectl get pods -n bank` after each step."
+        - "A service that crashes says why in its logs. Compare each service's `envFrom` in `services.yaml` with the settings it needs."
+        - "The Ingress: `kubectl create ingress bank -n bank --class=nginx --rule=\"bank.example.com/*=gateway:80\"`. The identity: a ServiceAccount, a Role on configmaps, a RoleBinding, and `kubectl set serviceaccount deployment/notifications notifications -n bank`."
+      solution_notes: |
+        ```
+        kubectl create namespace bank
+        kubectl apply -f bank-config.yaml
+        kubectl create secret generic bank-secrets -n bank --from-literal=POSTGRES_PASSWORD=pw --from-literal=DB_PASSWORD=pw --from-literal=JWT_SECRET=jwt
+        kubectl apply -f data.yaml
+        # services.yaml: add "- secretRef: {name: bank-secrets}" to transactions' envFrom (it needs DB_PASSWORD)
+        kubectl apply -f services.yaml
+        kubectl apply -f gateway.yaml
+        kubectl create ingress bank -n bank --class=nginx --rule="bank.example.com/*=gateway:80"
+        kubectl autoscale deployment gateway -n bank --min=2 --max=5 --cpu-percent=70
+        kubectl create serviceaccount notifications -n bank
+        kubectl create role configmap-reader -n bank --verb=get,list,watch --resource=configmaps
+        kubectl create rolebinding notifications-configmaps -n bank --role=configmap-reader --serviceaccount=bank:notifications
+        kubectl set serviceaccount deployment/notifications notifications -n bank
+        ```
+
+  - id: bank-incident
+    title: "Incident drill: the bank is down"
+    definition:
+      kind: lab
+      summary: Several things broke overnight. Restore the bank using only the cluster's own information.
+      description: |
+        Monday 08:00. `http://bank.example.com/` answers **503** for every route. Over the weekend someone
+        "tidied up" a Service, someone else added a NetworkPolicy, and the transactions team shipped a release.
+
+        **Task:** find every root cause and fix it, so that both `/auth/...` and `/transactions/...` answer
+        through the gateway again, transactions runs the last good version (`1.0`), and no Pod in `bank` is
+        failing. Don't delete and recreate the whole deployment.
+      lab_template: bank-incident
+      passing_score: 70
+      requirements:
+        - type: http_get
+          url: http://bank.example.com/auth/login
+          value: '"service":"auth"'
+        - type: http_get
+          url: http://bank.example.com/transactions/recent
+          value: '"service":"transactions"'
+        - type: deployment_image
+          name: transactions
+          namespace: bank
+          image: kubelab/transaction-service:1.0
+        - type: no_unhealthy_pods
+          namespace: bank
+      hints:
+        - "Work from the edge inwards: the Ingress says 503, so check the gateway's endpoints and readiness, then what the gateway's logs say about its upstreams."
+        - "Each failing dependency has its own cause: compare a Service's selector with Pod labels (`kubectl get endpoints -n bank`), list NetworkPolicies (`kubectl get netpol -n bank`), and read `kubectl rollout history`."
+        - "Fix the redis Service selector (`app: redis`), allow the gateway in the transactions NetworkPolicy (or remove it), and `kubectl rollout undo deployment/transactions -n bank`."
+      solution_notes: |
+        1. Service `redis` selects `app: redis-cache`, so it has no endpoints: auth isn't Ready, which makes the gateway not Ready.
+        2. NetworkPolicy `transactions-ingress` only admits Pods labelled `app: auth`: the gateway's requests are dropped.
+        3. `transactions:1.1` crashes on a failed migration; the rolling update stopped halfway.
+        ```
+        # redis-service.yaml: selector app: redis
+        kubectl apply -f redis-service.yaml
+        # transactions-ingress.yaml: add "- podSelector: {matchLabels: {app: gateway}}" to from, or delete the policy
+        kubectl apply -f transactions-ingress.yaml
+        kubectl rollout undo deployment/transactions -n bank
+        ```
+
+  - id: architecture-review
+    title: Architecture review
+    definition:
+      kind: quiz
+      summary: Explain the deployment's design choices as you would in a review.
+      description: |
+        Explain the Kubelab Bank deployment: which object does what, in what order things must happen, and how
+        it behaves when parts fail. You need **80%** to pass.
+      passing_score: 80
+      questions:
+        - id: q-objects
+          kind: match
+          prompt: Which Kubernetes object provides each capability?
+          slots: ["Stable storage for PostgreSQL", "One public entry point at bank.example.com", "More gateway replicas under load", "notifications may read ConfigMaps only", "Services find each other by name"]
+          options: ["StatefulSet + PersistentVolumeClaim", "Ingress (with an ingress controller)", "HorizontalPodAutoscaler", "ServiceAccount + Role + RoleBinding", "Service + cluster DNS"]
+          matches:
+            "Stable storage for PostgreSQL": "StatefulSet + PersistentVolumeClaim"
+            "One public entry point at bank.example.com": "Ingress (with an ingress controller)"
+            "More gateway replicas under load": HorizontalPodAutoscaler
+            "notifications may read ConfigMaps only": "ServiceAccount + Role + RoleBinding"
+            "Services find each other by name": "Service + cluster DNS"
+        - id: q-order
+          kind: order
+          prompt: Order the deployment steps so that nothing waits on something missing.
+          options: ["Namespace, ConfigMap and Secret", "PostgreSQL, Redis, RabbitMQ", "auth, transactions, notifications", "gateway, Ingress and HPA"]
+          answer: [0, 1, 2, 3]
+        - id: q-failure
+          kind: single
+          prompt: RabbitMQ goes down. With /ready reflecting dependencies, what do users of /auth see?
+          options:
+            - Errors, because every service restarts
+            - /auth keeps working; transactions and notifications become not Ready, so /transactions fails until RabbitMQ is back
+            - Everything keeps working
+          answer: [1]
+          explanation: Auth doesn't use RabbitMQ, so it stays Ready. The gateway's own readiness depends on reaching both upstreams, so in practice you'd also decide whether the gateway should stay Ready with one upstream down.
+        - id: q-secrets
+          kind: multi
+          prompt: Which practices from this project protect the bank's secrets? (select all that apply)
+          options: ["Passwords in a Secret, not in the ConfigMap", "notifications can't read Secrets", "The JWT secret is baked into the image", "Only the gateway is exposed outside the cluster"]
+          answer: [0, 1, 3]
+        - id: q-release
+          kind: single
+          prompt: What limited the damage of the broken 1.1 release?
+          options: ["The HPA", "Readiness probes plus the Deployment's rolling update, which kept the old Pods until new ones were available", "The Ingress controller's retry logic"]
+          answer: [1]
+      hints:
+        - Data first, then the services that use it, then the edge.
+        - Readiness reflects dependencies; liveness doesn't.
+        - Least privilege applies to Pods' identities as much as to people.

@@ -17,26 +17,39 @@ const (
 // Cluster is the complete virtual cluster state. It is serialisable so a lab
 // session can be persisted and restored after a browser refresh.
 type Cluster struct {
-	Tick                   int64                             `json:"tick"`
-	Seq                    int64                             `json:"seq"`
-	CurrentNamespace       string                            `json:"currentNamespace"`
-	Nodes                  []*Node                           `json:"nodes"`
-	Namespaces             map[string]*Namespace             `json:"namespaces"`
-	Pods                   map[string]*Pod                   `json:"pods"`
-	Deployments            map[string]*Deployment            `json:"deployments"`
-	ReplicaSets            map[string]*ReplicaSet            `json:"replicaSets"`
-	Services               map[string]*Service               `json:"services"`
-	ConfigMaps             map[string]*ConfigMap             `json:"configMaps"`
-	Secrets                map[string]*Secret                `json:"secrets"`
-	StatefulSets           map[string]*StatefulSet           `json:"statefulSets"`
-	PersistentVolumeClaims map[string]*PersistentVolumeClaim `json:"persistentVolumeClaims"`
-	PersistentVolumes      map[string]*PersistentVolume      `json:"persistentVolumes"`
-	StorageClasses         map[string]*StorageClass          `json:"storageClasses"`
-	Events                 []Event                           `json:"events"`
-	Files                  map[string]string                 `json:"files"`
-	ServiceIPCounter       int                               `json:"serviceIPCounter"`
-	NodePortCounter        int                               `json:"nodePortCounter"`
-	CommandCount           int                               `json:"commandCount"`
+	Tick                   int64                               `json:"tick"`
+	Seq                    int64                               `json:"seq"`
+	CurrentNamespace       string                              `json:"currentNamespace"`
+	Nodes                  []*Node                             `json:"nodes"`
+	Namespaces             map[string]*Namespace               `json:"namespaces"`
+	Pods                   map[string]*Pod                     `json:"pods"`
+	Deployments            map[string]*Deployment              `json:"deployments"`
+	ReplicaSets            map[string]*ReplicaSet              `json:"replicaSets"`
+	Services               map[string]*Service                 `json:"services"`
+	ConfigMaps             map[string]*ConfigMap               `json:"configMaps"`
+	Secrets                map[string]*Secret                  `json:"secrets"`
+	StatefulSets           map[string]*StatefulSet             `json:"statefulSets"`
+	PersistentVolumeClaims map[string]*PersistentVolumeClaim   `json:"persistentVolumeClaims"`
+	PersistentVolumes      map[string]*PersistentVolume        `json:"persistentVolumes"`
+	StorageClasses         map[string]*StorageClass            `json:"storageClasses"`
+	ResourceQuotas         map[string]*ResourceQuota           `json:"resourceQuotas"`
+	LimitRanges            map[string]*LimitRange              `json:"limitRanges"`
+	HPAs                   map[string]*HorizontalPodAutoscaler `json:"horizontalPodAutoscalers"`
+	Ingresses              map[string]*Ingress                 `json:"ingresses"`
+	IngressClasses         map[string]*IngressClass            `json:"ingressClasses"`
+	ServiceAccounts        map[string]*ServiceAccount          `json:"serviceAccounts"`
+	Roles                  map[string]*Role                    `json:"roles"`
+	ClusterRoles           map[string]*Role                    `json:"clusterRoles"`
+	RoleBindings           map[string]*RoleBinding             `json:"roleBindings"`
+	ClusterRoleBindings    map[string]*RoleBinding             `json:"clusterRoleBindings"`
+	NetworkPolicies        map[string]*NetworkPolicy           `json:"networkPolicies"`
+	HelmReleases           map[string]*HelmRelease             `json:"helmReleases"`
+	HelmRepos              map[string]string                   `json:"helmRepos"`
+	Events                 []Event                             `json:"events"`
+	Files                  map[string]string                   `json:"files"`
+	ServiceIPCounter       int                                 `json:"serviceIPCounter"`
+	NodePortCounter        int                                 `json:"nodePortCounter"`
+	CommandCount           int                                 `json:"commandCount"`
 
 	now func() time.Time
 }
@@ -58,10 +71,13 @@ func NewCluster() *Cluster {
 		PersistentVolumeClaims: map[string]*PersistentVolumeClaim{},
 		PersistentVolumes:      map[string]*PersistentVolume{},
 		StorageClasses:         map[string]*StorageClass{},
+		ResourceQuotas:         map[string]*ResourceQuota{},
+		LimitRanges:            map[string]*LimitRange{},
 		ServiceIPCounter:       1,
 		NodePortCounter:        30000,
 		now:                    time.Now,
 	}
+	c.initMaps()
 	start := c.now().Add(-72 * time.Hour)
 	c.Nodes = []*Node{
 		{Name: "control-plane", Roles: "control-plane", InternalIP: "172.18.0.2", PodCIDR: "10.244.0.0/24", CPUMilli: 2000, MemoryMi: 4096, Schedulable: false, Ready: true},
@@ -109,11 +125,56 @@ func Load(data []byte) (*Cluster, error) {
 	if c.PersistentVolumes == nil {
 		c.PersistentVolumes = map[string]*PersistentVolume{}
 	}
+	if c.ResourceQuotas == nil {
+		c.ResourceQuotas = map[string]*ResourceQuota{}
+	}
+	if c.LimitRanges == nil {
+		c.LimitRanges = map[string]*LimitRange{}
+	}
 	if c.StorageClasses == nil {
 		c.StorageClasses = map[string]*StorageClass{}
 		c.addDefaultStorageClass(c.now().Add(-72 * time.Hour))
 	}
+	c.initMaps()
 	return c, nil
+}
+
+// initMaps creates the maps that snapshots from older versions lack.
+func (c *Cluster) initMaps() {
+	if c.HPAs == nil {
+		c.HPAs = map[string]*HorizontalPodAutoscaler{}
+	}
+	if c.Ingresses == nil {
+		c.Ingresses = map[string]*Ingress{}
+	}
+	if c.IngressClasses == nil {
+		c.IngressClasses = map[string]*IngressClass{}
+	}
+	if c.ServiceAccounts == nil {
+		c.ServiceAccounts = map[string]*ServiceAccount{}
+	}
+	if c.Roles == nil {
+		c.Roles = map[string]*Role{}
+	}
+	if c.ClusterRoles == nil {
+		c.ClusterRoles = map[string]*Role{}
+	}
+	if c.RoleBindings == nil {
+		c.RoleBindings = map[string]*RoleBinding{}
+	}
+	if c.ClusterRoleBindings == nil {
+		c.ClusterRoleBindings = map[string]*RoleBinding{}
+	}
+	if c.NetworkPolicies == nil {
+		c.NetworkPolicies = map[string]*NetworkPolicy{}
+	}
+	if c.HelmReleases == nil {
+		c.HelmReleases = map[string]*HelmRelease{}
+	}
+	if c.HelmRepos == nil {
+		c.HelmRepos = map[string]string{}
+	}
+	c.addBuiltinRBAC()
 }
 
 // Snapshot serialises the full state.
@@ -157,7 +218,9 @@ func (c *Cluster) newMeta(ns, name string) ObjectMeta {
 
 func (c *Cluster) objectCount() int {
 	return len(c.Pods) + len(c.Deployments) + len(c.ReplicaSets) + len(c.Services) + len(c.ConfigMaps) + len(c.Secrets) + len(c.Namespaces) +
-		len(c.StatefulSets) + len(c.PersistentVolumeClaims) + len(c.PersistentVolumes) + len(c.StorageClasses)
+		len(c.StatefulSets) + len(c.PersistentVolumeClaims) + len(c.PersistentVolumes) + len(c.StorageClasses) +
+		len(c.ResourceQuotas) + len(c.LimitRanges) + len(c.HPAs) + len(c.Ingresses) + len(c.IngressClasses) +
+		len(c.ServiceAccounts) + len(c.Roles) + len(c.ClusterRoles) + len(c.RoleBindings) + len(c.ClusterRoleBindings) + len(c.NetworkPolicies)
 }
 
 func (c *Cluster) checkCapacity() error {

@@ -2,8 +2,9 @@ import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import type { ClusterView } from '../../types/api'
 import type { TermLine } from '../../hooks/useLab'
 
-const VERBS = ['get', 'describe', 'logs', 'exec', 'explain', 'run', 'create', 'apply', 'delete', 'expose', 'scale', 'set', 'rollout', 'label', 'annotate', 'api-resources', 'version', 'cluster-info', 'config']
-const RESOURCES = ['pods', 'deployments', 'replicasets', 'statefulsets', 'services', 'endpoints', 'configmaps', 'secrets', 'pvc', 'pv', 'storageclasses', 'namespaces', 'nodes', 'events', 'all']
+const VERBS = ['get', 'describe', 'logs', 'exec', 'explain', 'run', 'create', 'apply', 'delete', 'expose', 'scale', 'autoscale', 'set', 'rollout', 'label', 'annotate', 'top', 'auth', 'cordon', 'uncordon', 'drain', 'api-resources', 'version', 'cluster-info', 'config']
+const HELM = ['repo', 'search', 'show', 'template', 'install', 'upgrade', 'rollback', 'history', 'list', 'status', 'get', 'uninstall']
+const RESOURCES = ['pods', 'deployments', 'replicasets', 'statefulsets', 'services', 'endpoints', 'configmaps', 'secrets', 'pvc', 'pv', 'storageclasses', 'resourcequotas', 'limitranges', 'hpa', 'ingresses', 'ingressclasses', 'networkpolicies', 'serviceaccounts', 'roles', 'rolebindings', 'clusterroles', 'clusterrolebindings', 'namespaces', 'nodes', 'events', 'all']
 
 /** Suggests completions for the last word of the input from known verbs, resources and object names. */
 export function complete(input: string, view: ClusterView | null): string[] {
@@ -11,9 +12,11 @@ export function complete(input: string, view: ClusterView | null): string[] {
   const word = parts[parts.length - 1] ?? ''
   const prev = parts.slice(0, -1)
   let pool: string[] = []
-  if (prev.length === 0) pool = ['kubectl', 'help', 'clear', 'ls', 'cat']
+  if (prev.length === 0) pool = ['kubectl', 'helm', 'curl', 'help', 'clear', 'ls', 'cat']
+  else if (prev[0] === 'helm' && prev.length === 1) pool = HELM
+  else if (prev[0] === 'helm' && view && ['upgrade', 'rollback', 'history', 'status', 'uninstall'].includes(prev[1]) && prev.length === 2) pool = (view.helmReleases ?? []).map((r) => r.name)
   else if (prev[0] === 'kubectl' && prev.length === 1) pool = VERBS
-  else if (prev[0] === 'kubectl' && prev.length === 2) pool = prev[1] === 'rollout' ? ['status', 'history', 'undo', 'restart'] : RESOURCES
+  else if (prev[0] === 'kubectl' && prev.length === 2) pool = prev[1] === 'rollout' ? ['status', 'history', 'undo', 'restart'] : prev[1] === 'top' ? ['pods', 'nodes'] : prev[1] === 'auth' ? ['can-i', 'whoami'] : ['cordon', 'uncordon', 'drain'].includes(prev[1]) ? (view?.nodes ?? []).map((n) => n.name) : RESOURCES
   else if (view) {
     const res = prev[2] ?? ''
     if (prev[1] === 'apply' || prev[0] === 'cat' || prev[prev.length - 1] === '-f') pool = view.files
@@ -27,6 +30,15 @@ export function complete(input: string, view: ClusterView | null): string[] {
     else if (/^(pvc|persistentvolumeclaims?)$/.test(res)) pool = (view.persistentVolumeClaims ?? []).map((c) => c.name)
     else if (/^(pv|persistentvolumes?)$/.test(res)) pool = (view.persistentVolumes ?? []).map((v) => v.name)
     else if (/^(sc|storageclass|storageclasses)$/.test(res)) pool = (view.storageClasses ?? []).map((s) => s.name)
+    else if (/^(quota|resourcequotas?)$/.test(res)) pool = (view.resourceQuotas ?? []).map((q) => q.name)
+    else if (/^(limits|limitranges?)$/.test(res)) pool = (view.limitRanges ?? []).map((l) => l.name)
+    else if (/^(hpa|horizontalpodautoscalers?)$/.test(res)) pool = (view.horizontalPodAutoscalers ?? []).map((h) => h.name)
+    else if (/^(ing|ingress|ingresses)$/.test(res)) pool = (view.ingresses ?? []).map((i) => i.name)
+    else if (/^(netpol|networkpolic(y|ies))$/.test(res)) pool = (view.networkPolicies ?? []).map((n) => n.name)
+    else if (/^(sa|serviceaccounts?)$/.test(res)) pool = (view.serviceAccounts ?? []).map((n) => n.name)
+    else if (/^roles?$/.test(res)) pool = (view.roles ?? []).map((n) => n.name)
+    else if (/^rolebindings?$/.test(res)) pool = (view.roleBindings ?? []).map((n) => n.name)
+    else if (/^(ns|namespaces?)$/.test(res)) pool = view.namespaces
     else pool = [...view.deployments.map((d) => `deployment/${d.name}`), ...(view.statefulSets ?? []).map((s) => `statefulset/${s.name}`), ...view.pods.map((p) => p.name)]
   }
   return pool.filter((p) => p.startsWith(word) && p !== word)

@@ -69,6 +69,10 @@ func eventSource(kind, reason string) string {
 	switch kind {
 	case "StatefulSet":
 		return "statefulset-controller"
+	case "HorizontalPodAutoscaler":
+		return "horizontal-pod-autoscaler"
+	case "Ingress":
+		return "nginx-ingress-controller"
 	case "PersistentVolumeClaim", "PersistentVolume":
 		if reason == "Provisioning" || reason == "ProvisioningSucceeded" {
 			return localPathProvisioner + "_local-path-provisioner"
@@ -133,12 +137,22 @@ func (c *Cluster) cmdDescribe(a *Args) (string, error) {
 			s, err = c.describePV(name)
 		case "storageclasses":
 			s, err = c.describeStorageClass(name)
+		case "resourcequotas":
+			s, err = c.describeQuota(ns, name)
+		case "limitranges":
+			s, err = c.describeLimitRange(ns, name)
 		case "namespaces":
-			if !c.namespaceExists(name) {
-				err = notFound(res, name)
-			} else {
-				s = fmt.Sprintf("Name:         %s\nLabels:       kubernetes.io/metadata.name=%s\nAnnotations:  <none>\nStatus:       Active\n\nNo resource quota.\n\nNo LimitRange resource.", name, name)
-			}
+			s, err = c.describeNamespace(name)
+		case "horizontalpodautoscalers":
+			s, err = c.describeHPA(ns, name)
+		case "ingresses":
+			s, err = c.describeIngress(ns, name)
+		case "ingressclasses":
+			s, err = c.describeIngressClass(name)
+		case "networkpolicies":
+			s, err = c.describeNetworkPolicy(ns, name)
+		case "serviceaccounts", "roles", "clusterroles", "rolebindings", "clusterrolebindings":
+			s, err = c.describeRBAC(res, ns, name)
 		default:
 			err = errf("error: describe is not supported for %s in the simulator", res)
 		}
@@ -178,18 +192,24 @@ func (c *Cluster) describeContainers(w *descWriter, spec PodSpec, statuses []Con
 			case "terminated":
 				w.kv(2, "State", "Terminated")
 				w.kv(3, "Reason", cs.Reason)
+				w.kv(3, "Exit Code", cs.ExitCode)
 			default:
 				w.kv(2, "State", "Waiting")
 				w.kv(3, "Reason", orDefault(cs.Reason, "ContainerCreating"))
-				if cs.Message != "" {
+				if cs.Message != "" && cs.LastState != "OOMKilled" {
 					w.kv(3, "Message", cs.Message)
 				}
 			}
-			if cs.RestartCount > 0 && cs.Message != "" && cs.State != "waiting" {
-				w.kv(2, "Last State", "Terminated: "+cs.Message)
+			if cs.RestartCount > 0 && cs.LastState != "" {
+				w.kv(2, "Last State", "Terminated")
+				w.kv(3, "Reason", cs.LastState)
+				w.kv(3, "Exit Code", cs.ExitCode)
 			}
 			w.kv(2, "Ready", boolStr(cs.Ready))
 			w.kv(2, "Restart Count", cs.RestartCount)
+			if cs.State == "running" && ct.StartupProbe != nil {
+				w.kv(2, "Started", boolStr(cs.Started))
+			}
 		}
 		if len(ct.Resources.Limits) > 0 {
 			w.line(2, "Limits:")
@@ -208,6 +228,9 @@ func (c *Cluster) describeContainers(w *descWriter, spec PodSpec, statuses []Con
 		}
 		if ct.ReadinessProbe != nil {
 			w.kv(2, "Readiness", probeString(ct.ReadinessProbe))
+		}
+		if ct.StartupProbe != nil {
+			w.kv(2, "Startup", probeString(ct.StartupProbe))
 		}
 		if len(ct.Env) == 0 && len(ct.EnvFrom) == 0 {
 			w.kv(2, "Environment", "<none>")
@@ -274,12 +297,15 @@ func (c *Cluster) describeContainers(w *descWriter, spec PodSpec, statuses []Con
 
 func probeString(p *Probe) string {
 	s := ""
-	if p.HTTPGet != nil {
+	switch {
+	case p.HTTPGet != nil:
 		s = fmt.Sprintf("http-get http://:%d%s", p.HTTPGet.Port, orDefault(p.HTTPGet.Path, "/"))
-	} else if p.TCPSocket != nil {
+	case p.TCPSocket != nil:
 		s = fmt.Sprintf("tcp-socket :%d", p.TCPSocket.Port)
+	case p.Exec != nil:
+		s = "exec [" + strings.Join(p.Exec.Command, " ") + "]"
 	}
-	return fmt.Sprintf("%s delay=%ds period=%ds", s, p.InitialDelaySeconds, orInt(p.PeriodSeconds, 10))
+	return fmt.Sprintf("%s delay=%ds timeout=%ds period=%ds #success=1 #failure=%d", s, p.InitialDelaySeconds, orInt(p.TimeoutSeconds, 1), probePeriod(p), probeThreshold(p))
 }
 
 func (c *Cluster) describePod(ns, name string) (string, error) {
@@ -304,6 +330,7 @@ func (c *Cluster) describePod(ns, name string) (string, error) {
 		o := p.Metadata.OwnerReferences[0]
 		w.kv(0, "Controlled By", o.Kind+"/"+o.Name)
 	}
+	w.kv(0, "Service Account", orDefault(p.Spec.ServiceAccountName, "default"))
 	c.describeContainers(w, p.Spec, p.Status.ContainerStatuses, ns)
 	w.line(0, "Conditions:")
 	w.line(1, "Type              Status")
@@ -314,7 +341,7 @@ func (c *Cluster) describePod(ns, name string) (string, error) {
 	w.line(1, "Ready             "+boolStr(p.Status.Ready))
 	w.line(1, "ContainersReady   "+boolStr(p.Status.Ready))
 	w.kv(0, "QoS Class", qosClass(p))
-	w.kv(0, "Node-Selectors", "<none>")
+	w.kv(0, "Node-Selectors", orDefault(labelString(p.Spec.NodeSelector), "<none>"))
 	w.kv(0, "Tolerations", "node.kubernetes.io/not-ready:NoExecute op=Exists for 300s")
 	c.eventsFor(w, ns, "Pod", name)
 	return w.b.String(), nil
@@ -393,8 +420,11 @@ func (c *Cluster) describeDeployment(ns, name string) (string, error) {
 		}
 	}
 	w.line(1, fmt.Sprintf("Progressing    %-7s %s", prog, preason))
-	old := []string{}
 	cur := c.currentReplicaSet(d)
+	if cur != nil && cur.CreateError != "" {
+		w.line(1, fmt.Sprintf("ReplicaFailure %-7s %s", "True", "FailedCreate"))
+	}
+	old := []string{}
 	for _, rs := range c.ownedReplicaSets(d) {
 		if rs != cur && rs.Spec.Replicas > 0 {
 			old = append(old, fmt.Sprintf("%s (%d/%d replicas created)", rs.Metadata.Name, rs.Status.Replicas, rs.Spec.Replicas))
@@ -437,6 +467,12 @@ func (c *Cluster) describeReplicaSet(ns, name string) (string, error) {
 	c.describeContainers(sub, rs.Spec.Template.Spec, nil, ns)
 	for _, l := range strings.Split(strings.TrimRight(sub.b.String(), "\n"), "\n") {
 		w.line(1, l)
+	}
+	if rs.CreateError != "" {
+		w.line(0, "Conditions:")
+		w.line(1, "Type             Status  Reason")
+		w.line(1, "----             ------  ------")
+		w.line(1, "ReplicaFailure   True    FailedCreate")
 	}
 	c.eventsFor(w, ns, "ReplicaSet", name)
 	return w.b.String(), nil

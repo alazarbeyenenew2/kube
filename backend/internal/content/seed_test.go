@@ -165,7 +165,49 @@ var exerciseSolutions = map[string]map[string][]step{
 		},
 		"stable-dns": {c("kubectl run client --image=busybox -- sleep 3600")},
 	},
+	"namespaces": {
+		"create-namespace": {c("kubectl create namespace staging")},
+		"deploy-into-namespace": {
+			c("kubectl create deployment web --image=nginx -n staging"),
+			c("kubectl expose deployment web --port=80 -n staging"),
+		},
+		"cross-namespace": {c("kubectl run client -n team-a --image=busybox -- sleep 3600")},
+	},
+	"requests-and-limits": {
+		"set-resources":  {c("kubectl set resources deployment/shop --requests=cpu=100m,memory=64Mi --limits=cpu=250m,memory=128Mi")},
+		"guaranteed-pod": {c("kubectl run steady --image=nginx --limits=cpu=200m,memory=128Mi")},
+		"too-big": {
+			c("kubectl create deployment big --image=nginx"),
+			c("kubectl set resources deployment/big --requests=cpu=3"),
+			settle(),
+			c("kubectl set resources deployment/big --requests=cpu=500m"),
+		},
+	},
+	"limitranges-and-quotas": {
+		"apply-quota":  {c("kubectl apply -f quota.yaml"), c("kubectl create deployment web --image=nginx -n team-a")},
+		"apply-limits": {c("kubectl apply -f limits.yaml")},
+		"hit-quota":    {c("kubectl scale deployment web -n team-a --replicas=6")},
+	},
+	"resource-troubleshooting": {
+		"fix-oom": {c("kubectl set resources deployment/report-worker --limits=memory=512Mi")},
+	},
 }
+
+const teamBDefaults = `apiVersion: v1
+kind: LimitRange
+metadata:
+  name: team-b-defaults
+  namespace: team-b
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: 200m
+        memory: 256Mi
+      defaultRequest:
+        cpu: 100m
+        memory: 128Mi
+`
 
 const notesManifest = `apiVersion: v1
 kind: PersistentVolumeClaim
@@ -310,6 +352,17 @@ var challengeSolutions = map[string][]step{
 		{file: "cache.yaml", contents: fixedCache},
 	},
 	"redis-statefulset": {{file: "redis.yaml", contents: redisStatefulSet}},
+	"staging-environment": {
+		c("kubectl create namespace staging"),
+		c("kubectl create deployment shop --image=nginx:1.27 --replicas=2 -n staging"),
+		c("kubectl set resources deployment/shop -n staging --requests=cpu=100m,memory=128Mi --limits=cpu=500m,memory=256Mi"),
+	},
+	"fix-batch-oom": {c("kubectl set resources deployment/report-worker -n batch --limits=memory=512Mi")},
+	"team-quota": {
+		c("kubectl create quota team-b-quota -n team-b --hard=pods=6,requests.cpu=1,requests.memory=1Gi,limits.cpu=2,limits.memory=2Gi"),
+		{file: "team-b-defaults.yaml", contents: teamBDefaults},
+		c("kubectl scale deployment api -n team-b --replicas=4"),
+	},
 }
 
 func allPassed(rs []challenge.CheckResult) (bool, string) {

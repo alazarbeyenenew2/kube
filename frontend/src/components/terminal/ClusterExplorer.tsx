@@ -3,7 +3,7 @@ import type { ClusterView, PodView } from '../../types/api'
 
 const statusColor = (s: string) => {
   if (s === 'Running' || s === 'Completed' || s === 'Bound') return 'text-ok'
-  if (/Err|BackOff|Error|Failed|CrashLoop|Unschedulable|Lost/.test(s)) return 'text-bad'
+  if (/Err|BackOff|Error|Failed|CrashLoop|Unschedulable|Lost|OOM/.test(s)) return 'text-bad'
   return 'text-warn'
 }
 
@@ -33,7 +33,7 @@ function PodCard({ p }: { p: PodView }) {
   )
 }
 
-const TABS = ['Overview', 'Pods', 'Workloads', 'Network', 'Config', 'Storage', 'Events'] as const
+const TABS = ['Overview', 'Pods', 'Workloads', 'Network', 'Config', 'Storage', 'Access', 'Events'] as const
 type Tab = (typeof TABS)[number]
 
 /** Read-only, always-current picture of the virtual cluster. */
@@ -52,6 +52,15 @@ export function ClusterExplorer({ view }: { view: ClusterView | null }) {
   const claims = inNs(view.persistentVolumeClaims ?? [])
   const volumes = view.persistentVolumes ?? []
   const classes = view.storageClasses ?? []
+  const quotas = inNs(view.resourceQuotas ?? [])
+  const limitRanges = inNs(view.limitRanges ?? [])
+  const hpas = inNs(view.horizontalPodAutoscalers ?? [])
+  const releases = inNs(view.helmReleases ?? [])
+  const ingresses = inNs(view.ingresses ?? [])
+  const netpols = inNs(view.networkPolicies ?? [])
+  const sas = inNs(view.serviceAccounts ?? [])
+  const roles = inNs(view.roles ?? [])
+  const bindings = inNs(view.roleBindings ?? [])
   const events = inNs(view.events ?? []).slice().reverse()
 
   return (
@@ -85,7 +94,7 @@ export function ClusterExplorer({ view }: { view: ClusterView | null }) {
                 <div className="mt-1.5 flex flex-wrap gap-1">
                   {(view.pods ?? []).filter((p) => p.node === n.name).map((p) => (
                     <span key={p.name} title={`${p.name} — ${p.status}`}
-                      className={`h-3 w-3 rounded-sm ${p.status === 'Running' && p.ready ? 'bg-ok' : /Err|BackOff|Crash|Error/.test(p.status) ? 'bg-bad' : 'bg-warn'}`} />
+                      className={`h-3 w-3 rounded-sm ${p.status === 'Running' && p.ready ? 'bg-ok' : /Err|BackOff|Crash|Error|OOM/.test(p.status) ? 'bg-bad' : 'bg-warn'}`} />
                   ))}
                 </div>
               </div>
@@ -97,6 +106,25 @@ export function ClusterExplorer({ view }: { view: ClusterView | null }) {
         {tab === 'Workloads' && (
           <>
             {deps.length + stss.length === 0 && <Empty what="Deployments or StatefulSets" />}
+            {releases.map((r) => (
+              <div key={`${r.namespace}/${r.name}`} className="rounded-lg border border-line p-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-xs">helm/{r.name}</span>
+                  <span className={`text-[11px] ${r.status === 'deployed' ? 'text-ok' : r.status === 'failed' ? 'text-bad' : 'text-warn'}`}>{r.status}</span>
+                </div>
+                <div className="text-[11px] text-ink-3">{r.chart} · app {r.appVersion} · revision {r.revision}</div>
+              </div>
+            ))}
+            {hpas.map((h) => (
+              <div key={`${h.namespace}/${h.name}`} className="rounded-lg border border-line p-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-xs">hpa/{h.name}</span>
+                  <span className={`text-[11px] ${h.problem ? 'text-bad' : 'text-ink-3'}`}>{h.current} replicas ({h.min}–{h.max})</span>
+                </div>
+                <div className="text-[11px] text-ink-3">{h.target} · {h.metrics}</div>
+                {h.problem && <div className="text-[11px] text-bad">{h.problem}</div>}
+              </div>
+            ))}
             {deps.map((d) => (
               <div key={d.name} className="rounded-lg border border-line p-2">
                 <div className="flex items-center justify-between">
@@ -135,6 +163,27 @@ export function ClusterExplorer({ view }: { view: ClusterView | null }) {
             ))}
           </>
         )}
+        {tab === 'Network' && ingresses.map((i) => (
+          <div key={`${i.namespace}/${i.name}`} className="rounded-lg border border-line p-2">
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-xs">ing/{i.name}</span>
+              <span className={`text-[11px] ${i.address ? 'text-ok' : 'text-warn'}`}>{i.address || 'no address (not served)'}</span>
+            </div>
+            <div className="text-[11px] text-ink-3">class {i.class}{(i.tls ?? []).length ? ` · TLS: ${(i.tls ?? []).join(', ')}` : ''}</div>
+            <div className="mt-1 space-y-0.5 border-l border-line pl-2">
+              {(i.routes ?? []).map((r, k) => (
+                <div key={k} className={`text-[11px] ${r.ready ? 'text-ink-2' : 'text-bad'}`}><span className="font-mono">{r.host}{r.path}</span> → svc/{r.service}:{r.port}{r.ready ? '' : ' (no endpoints)'}</div>
+              ))}
+            </div>
+          </div>
+        ))}
+        {tab === 'Network' && netpols.map((n) => (
+          <div key={`${n.namespace}/${n.name}`} className="rounded-lg border border-line p-2">
+            <span className="font-mono text-xs">netpol/{n.name}</span>
+            <div className="text-[11px] text-ink-3">{(n.types ?? []).join(' + ')} · selects {n.selected} Pod{n.selected === 1 ? '' : 's'}{n.podSelector && Object.keys(n.podSelector).length ? '' : ' (all in namespace)'}</div>
+            <Labels labels={n.podSelector} />
+          </div>
+        ))}
         {tab === 'Network' && (svcs.length ? svcs.map((s) => (
           <div key={s.name} className="rounded-lg border border-line p-2">
             <div className="flex items-center justify-between">
@@ -152,7 +201,33 @@ export function ClusterExplorer({ view }: { view: ClusterView | null }) {
           <>
             {cms.map((c) => <div key={c.name} className="rounded-lg border border-line p-2"><span className="font-mono text-xs">cm/{c.name}</span><div className="text-[11px] text-ink-3">keys: {(c.keys ?? []).join(', ') || '—'}</div></div>)}
             {secrets.map((c) => <div key={c.name} className="rounded-lg border border-line p-2"><span className="font-mono text-xs">secret/{c.name}</span><div className="text-[11px] text-ink-3">keys: {(c.keys ?? []).join(', ') || '—'} (values hidden)</div></div>)}
-            {cms.length + secrets.length === 0 && <Empty what="ConfigMaps or Secrets" />}
+            {quotas.map((q) => (
+              <div key={`${q.namespace}/${q.name}`} className="rounded-lg border border-line p-2">
+                <span className="font-mono text-xs">quota/{q.name}</span>
+                <div className="mt-1 space-y-0.5">
+                  {q.items.map((i) => (
+                    <div key={i.resource} className={`flex justify-between text-[11px] ${i.full ? 'text-warn' : 'text-ink-3'}`}>
+                      <span className="font-mono">{i.resource}</span><span>{i.used} / {i.hard}{i.full ? ' · full' : ''}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+            {limitRanges.map((l) => (
+              <div key={`${l.namespace}/${l.name}`} className="rounded-lg border border-line p-2">
+                <span className="font-mono text-xs">limitrange/{l.name}</span>
+                {l.limits.map((it, i) => (
+                  <div key={i} className="text-[11px] text-ink-3">
+                    {it.type}:{' '}
+                    {[
+                      ['default request', it.defaultRequest], ['default limit', it.default], ['min', it.min], ['max', it.max],
+                    ].filter(([, m]) => m && Object.keys(m as object).length).map(([label, m]) =>
+                      `${label} ${Object.entries(m as Record<string, string>).map(([k, v]) => `${k}=${v}`).join(',')}`).join(' · ')}
+                  </div>
+                ))}
+              </div>
+            ))}
+            {cms.length + secrets.length + quotas.length + limitRanges.length === 0 && <Empty what="ConfigMaps, Secrets, quotas or LimitRanges" />}
           </>
         )}
         {tab === 'Storage' && (
@@ -193,6 +268,19 @@ export function ClusterExplorer({ view }: { view: ClusterView | null }) {
                 <span className="font-mono">{sc.name}</span>{sc.default ? ' (default)' : ''} · {sc.provisioner} · {sc.volumeBindingMode} · {sc.reclaimPolicy}
               </div>
             ))}
+          </>
+        )}
+        {tab === 'Access' && (
+          <>
+            {sas.map((a) => <div key={`${a.namespace}/${a.name}`} className="text-[11px] text-ink-2"><span className="font-mono">sa/{a.name}</span></div>)}
+            {roles.map((r) => <div key={`${r.namespace}/${r.name}`} className="text-[11px] text-ink-2"><span className="font-mono">role/{r.name}</span></div>)}
+            {bindings.map((b) => (
+              <div key={`${b.namespace}/${b.name}`} className="rounded-lg border border-line p-2">
+                <span className="font-mono text-xs">rolebinding/{b.name}</span>
+                <div className="text-[11px] text-ink-3">{b.role} → {(b.subjects ?? []).join(', ') || 'no subjects'}</div>
+              </div>
+            ))}
+            {sas.length + roles.length + bindings.length === 0 && <Empty what="ServiceAccounts, Roles or RoleBindings" />}
           </>
         )}
         {tab === 'Events' && (events.length ? (

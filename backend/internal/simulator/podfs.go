@@ -76,14 +76,21 @@ func (c *Cluster) layer(p *Pod, ctrIdx int) map[string]string {
 func (c *Cluster) target(p *Pod, ctrIdx int, abs string) fsTarget {
 	ctr := &p.Spec.Containers[ctrIdx]
 	m := mountFor(ctr, abs)
+	layer := func() fsTarget {
+		t := fsTarget{files: c.layer(p, ctrIdx)}
+		if readOnlyRoot(ctr) {
+			t.readOnly = "Read-only file system (securityContext.readOnlyRootFilesystem is true; write to a mounted volume instead)"
+		}
+		return t
+	}
 	if m == nil {
-		return fsTarget{files: c.layer(p, ctrIdx)}
+		return layer()
 	}
 	v := podVolume(p, m.Name)
 	t := fsTarget{prefix: path.Clean(m.MountPath)}
 	switch {
 	case v == nil:
-		return fsTarget{files: c.layer(p, ctrIdx)}
+		return layer()
 	case v.ConfigMap != nil || v.Secret != nil:
 		t.files = map[string]string{}
 		t.readOnly = "Read-only file system (ConfigMap and Secret volumes are always read-only)"

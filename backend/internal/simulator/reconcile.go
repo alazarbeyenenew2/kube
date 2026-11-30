@@ -14,6 +14,8 @@ import (
 func (c *Cluster) Advance() {
 	c.Tick++
 	c.Reconcile()
+	c.reconcileHPAs()
+	c.Reconcile()
 }
 
 // Settle advances time until the cluster stops changing (bounded).
@@ -39,6 +41,16 @@ func (c *Cluster) IsSettled() bool {
 			if cs.State == "running" && !cs.Ready && p.Status.Reason != "ProbeFailing" {
 				return false
 			}
+			if cs.State == "running" {
+				// An app still starting up may yet be killed by its probes.
+				for _, ct := range p.Spec.Containers {
+					if ct.Name == cs.Name {
+						if info, err := LookupImage(ct.Image); err == nil && !containerUp(cs, info, c.Tick) {
+							return false
+						}
+					}
+				}
+			}
 		}
 	}
 	for _, d := range c.Deployments {
@@ -51,7 +63,7 @@ func (c *Cluster) IsSettled() bool {
 			return false
 		}
 	}
-	return true
+	return c.hpaSettled()
 }
 
 // Reconcile runs every controller until desired and observed state converge
@@ -285,6 +297,23 @@ func (c *Cluster) reconcileReplicaSet(rs *ReplicaSet) bool {
 		if p.Spec.RestartPolicy == "" {
 			p.Spec.RestartPolicy = "Always"
 		}
+		// Admission sees the generateName prefix, so repeated failures read the same.
+		realName := p.Metadata.Name
+		p.Metadata.Name = rs.Metadata.Name + "-"
+		err := c.admitPod(p)
+		p.Metadata.Name = realName
+		if err != nil {
+			if rs.CreateError != err.Error() || rs.CreateTick != c.Tick {
+				// Report once per tick, like the controller's retry back-off.
+				c.event(rs.Metadata.Namespace, "Warning", "FailedCreate", "ReplicaSet", rs.Metadata.Name, "Error creating: "+err.Error())
+			}
+			if rs.CreateError != err.Error() {
+				changed = true
+			}
+			rs.CreateError, rs.CreateTick = err.Error(), c.Tick
+			break
+		}
+		rs.CreateError = ""
 		c.initPodStatus(p)
 		c.Pods[key(p.Metadata.Namespace, p.Metadata.Name)] = p
 		c.event(rs.Metadata.Namespace, "Normal", "SuccessfulCreate", "ReplicaSet", rs.Metadata.Name, "Created pod: "+p.Metadata.Name)
@@ -405,9 +434,21 @@ func (c *Cluster) schedule(p *Pod) {
 	}
 	var best *Node
 	bestPods := 1 << 30
-	insufficientCPU, insufficientMem, volumeConflict := 0, 0, 0
+	insufficientCPU, insufficientMem, volumeConflict, cordoned, notReady, selectorMismatch := 0, 0, 0, 0, 0, 0
 	for _, n := range c.Nodes {
-		if !n.Schedulable || !n.Ready {
+		if n.Roles == "control-plane" {
+			continue
+		}
+		if !n.Ready {
+			notReady++
+			continue
+		}
+		if !n.Schedulable {
+			cordoned++
+			continue
+		}
+		if !nodeSelectorMatches(p.Spec.NodeSelector, n.Labels) {
+			selectorMismatch++
 			continue
 		}
 		if onlyNode != "" && n.Name != onlyNode {
@@ -429,6 +470,15 @@ func (c *Cluster) schedule(p *Pod) {
 	}
 	if best == nil {
 		parts := []string{"1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }"}
+		if notReady > 0 {
+			parts = append(parts, fmt.Sprintf("%d node(s) had untolerated taint {node.kubernetes.io/not-ready: }", notReady))
+		}
+		if cordoned > 0 {
+			parts = append(parts, fmt.Sprintf("%d node(s) were unschedulable", cordoned))
+		}
+		if selectorMismatch > 0 {
+			parts = append(parts, fmt.Sprintf("%d node(s) didn't match Pod's node affinity/selector", selectorMismatch))
+		}
 		if insufficientCPU > 0 {
 			parts = append(parts, fmt.Sprintf("%d Insufficient cpu", insufficientCPU))
 		}
@@ -537,33 +587,12 @@ func containerPorts(ctr *Container, info *ImageInfo) map[int]bool {
 		// The process listens on its default port whether or not it is declared.
 		ports[info.DefaultPort] = true
 	}
+	if info != nil {
+		for _, p := range info.ExtraPorts {
+			ports[p] = true
+		}
+	}
 	return ports
-}
-
-// probeResult evaluates a probe against the image's simulated behaviour.
-func probeResult(pr *Probe, ctr *Container, info *ImageInfo) (bool, string) {
-	listening := containerPorts(ctr, info)
-	if pr.HTTPGet != nil {
-		if !listening[pr.HTTPGet.Port] {
-			return false, fmt.Sprintf("Get \"http://%s:%d%s\": dial tcp: connect: connection refused", "pod-ip", pr.HTTPGet.Port, pr.HTTPGet.Path)
-		}
-		path := pr.HTTPGet.Path
-		if path == "" {
-			path = "/"
-		}
-		for _, hp := range info.HealthyPaths {
-			if hp == path {
-				return true, ""
-			}
-		}
-		return false, fmt.Sprintf("HTTP probe failed with statuscode: 404 (path %s)", path)
-	}
-	if pr.TCPSocket != nil {
-		if !listening[pr.TCPSocket.Port] {
-			return false, fmt.Sprintf("dial tcp :%d: connect: connection refused", pr.TCPSocket.Port)
-		}
-	}
-	return true, ""
 }
 
 func (c *Cluster) reconcilePod(p *Pod) {
@@ -618,6 +647,10 @@ func (c *Cluster) reconcilePod(p *Pod) {
 			continue
 		}
 		env, missing := c.containerEnv(p, ctr)
+		secConfig, secExit := securityStart(p, ctr, info)
+		if missing == "" {
+			missing = secConfig
+		}
 		if missing != "" {
 			allReady = false
 			phase = "Pending"
@@ -630,37 +663,61 @@ func (c *Cluster) reconcilePod(p *Pod) {
 			c.event(ns, "Normal", "Created", "Pod", name, "Created container "+ctr.Name)
 			c.event(ns, "Normal", "Started", "Pod", name, "Started container "+ctr.Name)
 			cs.State, cs.Reason, cs.Message = "running", "", ""
+			cs.StartTick, cs.Started, cs.ProbeFailures = c.Tick, false, 0
+			c.runStartupScript(p, i)
 		}
 
 		// Does the process exit?
-		exitMsg := ""
+		exitMsg := secExit
 		for _, req := range info.RequiredEnv {
-			if _, ok := env[req]; !ok {
+			if _, ok := env[req]; !ok && exitMsg == "" {
 				exitMsg = fmt.Sprintf("required environment variable %s is not set", req)
 			}
 		}
+		if exitMsg == "" {
+			exitMsg = crashesOnStart(ctr)
+		}
 		exitsCleanly := info.ExitsImmediately && len(ctr.Command) == 0 && len(ctr.Args) == 0
+		// The kernel kills a process that grows past its memory limit.
+		oom := false
+		if lim, ok := ctr.Resources.Limits["memory"]; ok && exitMsg == "" && !exitsCleanly && storageBytes(lim) < int64(info.MemoryMi)<<20 {
+			oom = true
+			exitMsg = fmt.Sprintf("the container exceeded its memory limit of %s and was killed (exit code 137)", lim)
+		}
 		if exitMsg != "" || exitsCleanly {
 			allReady = false
 			cs.Ready = false
+			termReason, exitCode := "Error", 1
+			switch {
+			case oom:
+				termReason, exitCode = "OOMKilled", 137
+			case exitsCleanly:
+				termReason, exitCode = "Completed", 0
+			}
 			if p.Spec.RestartPolicy == "Never" || p.Spec.RestartPolicy == "OnFailure" && exitsCleanly {
-				cs.State = "terminated"
+				cs.State, cs.Reason, cs.LastState, cs.ExitCode = "terminated", termReason, termReason, exitCode
+				phase = "Failed"
 				if exitsCleanly {
-					cs.Reason, phase = "Completed", "Succeeded"
+					phase = "Succeeded"
 				} else {
-					cs.Reason, cs.Message, phase = "Error", exitMsg, "Failed"
+					cs.Message = exitMsg
+				}
+				if oom && prevReason != "OOMKilled" {
+					c.event(ns, "Warning", "OOMKilled", "Pod", name, "Container "+ctr.Name+": "+exitMsg)
 				}
 				continue
 			}
-			if cs.Reason == "CrashLoopBackOff" || cs.Reason == "Error" || cs.Reason == "Completed" {
+			if cs.Reason == "CrashLoopBackOff" || cs.Reason == "Error" || cs.Reason == "Completed" || cs.Reason == "OOMKilled" {
 				cs.RestartCount++
 			}
-			if cs.RestartCount == 0 && cs.Reason != "Error" && cs.Reason != "Completed" {
-				cs.State = "terminated"
-				if exitsCleanly {
-					cs.Reason = "Completed"
-				} else {
-					cs.Reason, cs.Message = "Error", exitMsg
+			cs.LastState, cs.ExitCode = termReason, exitCode
+			if cs.RestartCount == 0 && cs.Reason != "Error" && cs.Reason != "Completed" && cs.Reason != "OOMKilled" {
+				cs.State, cs.Reason = "terminated", termReason
+				if !exitsCleanly {
+					cs.Message = exitMsg
+				}
+				if oom {
+					c.event(ns, "Warning", "OOMKilled", "Pod", name, "Container "+ctr.Name+": "+exitMsg)
 				}
 			} else {
 				cs.State, cs.Reason = "waiting", "CrashLoopBackOff"
@@ -673,43 +730,27 @@ func (c *Cluster) reconcilePod(p *Pod) {
 			}
 			continue
 		}
+		if cs.ProbeLoop {
+			// The kubelet keeps killing it; back-off until the Pod is replaced.
+			cs.State, cs.Reason, cs.Ready = "waiting", "CrashLoopBackOff", false
+			allReady = false
+			continue
+		}
 		anyRunning = true
 		cs.State = "running"
 		cs.Reason = ""
-		// Liveness probe: a failing probe makes the kubelet restart the container.
-		if ctr.LivenessProbe != nil {
-			if ok, msg := probeResult(ctr.LivenessProbe, ctr, info); !ok {
-				if age >= 3 {
-					cs.RestartCount++
-					c.event(ns, "Warning", "Unhealthy", "Pod", name, "Liveness probe failed: "+msg)
-					c.event(ns, "Normal", "Killing", "Pod", name, "Container "+ctr.Name+" failed liveness probe, will be restarted")
-				}
-				if cs.RestartCount >= 2 {
-					cs.State, cs.Reason, cs.Message = "waiting", "CrashLoopBackOff", "liveness probe failing"
-					anyRunning = false
-				}
-				cs.Ready = false
-				allReady = false
-				continue
-			}
+		ready, failing := c.probeContainer(p, i, info)
+		if cs.State != "running" {
+			anyRunning = false
 		}
-		if ctr.ReadinessProbe != nil {
-			ok, msg := probeResult(ctr.ReadinessProbe, ctr, info)
-			if !ok {
-				cs.Ready = false
-				allReady = false
+		cs.Ready = ready
+		if !ready {
+			allReady = false
+			if failing {
 				p.Status.Reason = "ProbeFailing"
-				c.event(ns, "Warning", "Unhealthy", "Pod", name, "Readiness probe failed: "+msg)
-				continue
 			}
-			if age < 3 {
-				// Readiness is reported after the first successful probe period.
-				cs.Ready = false
-				allReady = false
-				continue
-			}
+			continue
 		}
-		cs.Ready = true
 	}
 	if !anyRunning && phase == "Running" {
 		allReady = false
@@ -775,6 +816,9 @@ func (c *Cluster) rolloutStuck(d *Deployment) bool {
 	if cur == nil {
 		return false
 	}
+	if cur.CreateError != "" {
+		return true
+	}
 	for _, p := range c.ownedPods(cur.Metadata.UID) {
 		if podStuck(p) {
 			return true
@@ -815,4 +859,14 @@ func podRestarts(p *Pod) int {
 		n += cs.RestartCount
 	}
 	return n
+}
+
+// nodeSelectorMatches reports whether a node carries every label of a Pod's nodeSelector.
+func nodeSelectorMatches(sel, labels map[string]string) bool {
+	for k, v := range sel {
+		if got, ok := labels[k]; !ok || got != v {
+			return false
+		}
+	}
+	return true
 }

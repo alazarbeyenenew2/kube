@@ -41,6 +41,9 @@ type StatefulSet struct {
 	} `json:"status"`
 	// ScaledTick paces OrderedReady scale-down to one Pod per tick.
 	ScaledTick int64 `json:"scaledTick"`
+	// CreateError is the last reason a Pod or claim was rejected on creation.
+	CreateError string `json:"createError,omitempty"`
+	CreateTick  int64  `json:"createTick,omitempty"`
 }
 
 const (
@@ -103,8 +106,19 @@ func (c *Cluster) reconcileStatefulSet(s *StatefulSet) bool {
 				c.event(ns, "Warning", "FailedCreate", "StatefulSet", name, "lab object limit reached")
 				break
 			}
-			c.ensureClaims(s, i)
-			byOrdinal[i] = c.createStatefulPod(s, i, rev)
+			p, err := c.createStatefulPod(s, i, rev)
+			if err != nil {
+				if s.CreateError != err.Error() || s.CreateTick != c.Tick {
+					c.event(ns, "Warning", "FailedCreate", "StatefulSet", name, fmt.Sprintf("create Pod %s-%d in StatefulSet %s failed error: %v", name, i, name, err))
+				}
+				if s.CreateError != err.Error() {
+					changed = true
+				}
+				s.CreateError, s.CreateTick = err.Error(), c.Tick
+				break
+			}
+			s.CreateError = ""
+			byOrdinal[i] = p
 			changed = true
 			if !parallel {
 				break
@@ -166,12 +180,15 @@ func (c *Cluster) reconcileStatefulSet(s *StatefulSet) bool {
 	return changed
 }
 
-func (c *Cluster) ensureClaims(s *StatefulSet, ordinal int) {
+func (c *Cluster) ensureClaims(s *StatefulSet, ordinal int) error {
 	ns := s.Metadata.Namespace
 	for _, t := range s.Spec.VolumeClaimTemplates {
 		n := claimName(t, s, ordinal)
 		if c.PVC(ns, n) != nil {
 			continue
+		}
+		if err := c.admitClaim(ns, n, t.Request); err != nil {
+			return err
 		}
 		labels := copyMap(t.Labels)
 		if labels == nil {
@@ -184,9 +201,11 @@ func (c *Cluster) ensureClaims(s *StatefulSet, ordinal int) {
 		c.event(ns, "Normal", "SuccessfulCreate", "StatefulSet", s.Metadata.Name,
 			fmt.Sprintf("create Claim %s Pod %s-%d in StatefulSet %s success", n, s.Metadata.Name, ordinal, s.Metadata.Name))
 	}
+	return nil
 }
 
-func (c *Cluster) createStatefulPod(s *StatefulSet, ordinal int, rev string) *Pod {
+// createStatefulPod admits and creates one ordinal's claims and Pod.
+func (c *Cluster) createStatefulPod(s *StatefulSet, ordinal int, rev string) (*Pod, error) {
 	ns := s.Metadata.Namespace
 	name := fmt.Sprintf("%s-%d", s.Metadata.Name, ordinal)
 	p := &Pod{Metadata: c.newMeta(ns, name)}
@@ -217,10 +236,16 @@ func (c *Cluster) createStatefulPod(s *StatefulSet, ordinal int, rev string) *Po
 	if p.Spec.RestartPolicy == "" {
 		p.Spec.RestartPolicy = "Always"
 	}
+	if err := c.admitPod(p); err != nil {
+		return nil, err
+	}
+	if err := c.ensureClaims(s, ordinal); err != nil {
+		return nil, err
+	}
 	c.initPodStatus(p)
 	c.Pods[key(ns, name)] = p
 	c.event(ns, "Normal", "SuccessfulCreate", "StatefulSet", s.Metadata.Name, fmt.Sprintf("create Pod %s in StatefulSet %s successful", name, s.Metadata.Name))
-	return p
+	return p, nil
 }
 
 func (c *Cluster) updateStatefulSetStatus(s *StatefulSet) {
@@ -251,6 +276,9 @@ func (c *Cluster) statefulSetProgressing(s *StatefulSet) bool {
 }
 
 func (c *Cluster) statefulSetStuck(s *StatefulSet) bool {
+	if s.CreateError != "" {
+		return true
+	}
 	for _, p := range c.ownedPods(s.Metadata.UID) {
 		if podStuck(p) {
 			return true

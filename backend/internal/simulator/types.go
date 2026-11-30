@@ -75,25 +75,66 @@ type TCPSocketAction struct {
 	Port int `json:"port" yaml:"port"`
 }
 
+type ExecAction struct {
+	Command []string `json:"command" yaml:"command"`
+}
+
 type Probe struct {
 	HTTPGet             *HTTPGetAction   `json:"httpGet,omitempty" yaml:"httpGet,omitempty"`
 	TCPSocket           *TCPSocketAction `json:"tcpSocket,omitempty" yaml:"tcpSocket,omitempty"`
+	Exec                *ExecAction      `json:"exec,omitempty" yaml:"exec,omitempty"`
 	InitialDelaySeconds int              `json:"initialDelaySeconds,omitempty" yaml:"initialDelaySeconds,omitempty"`
 	PeriodSeconds       int              `json:"periodSeconds,omitempty" yaml:"periodSeconds,omitempty"`
+	TimeoutSeconds      int              `json:"timeoutSeconds,omitempty" yaml:"timeoutSeconds,omitempty"`
+	FailureThreshold    int              `json:"failureThreshold,omitempty" yaml:"failureThreshold,omitempty"`
+	SuccessThreshold    int              `json:"successThreshold,omitempty" yaml:"successThreshold,omitempty"`
+}
+
+// Capabilities adds or drops Linux capabilities.
+type Capabilities struct {
+	Add  []string `json:"add,omitempty" yaml:"add,omitempty"`
+	Drop []string `json:"drop,omitempty" yaml:"drop,omitempty"`
+}
+
+type SeccompProfile struct {
+	Type string `json:"type" yaml:"type"`
+}
+
+// SecurityContext is the container-level security settings subset.
+type SecurityContext struct {
+	RunAsUser                *int64          `json:"runAsUser,omitempty" yaml:"runAsUser,omitempty"`
+	RunAsGroup               *int64          `json:"runAsGroup,omitempty" yaml:"runAsGroup,omitempty"`
+	RunAsNonRoot             *bool           `json:"runAsNonRoot,omitempty" yaml:"runAsNonRoot,omitempty"`
+	ReadOnlyRootFilesystem   *bool           `json:"readOnlyRootFilesystem,omitempty" yaml:"readOnlyRootFilesystem,omitempty"`
+	AllowPrivilegeEscalation *bool           `json:"allowPrivilegeEscalation,omitempty" yaml:"allowPrivilegeEscalation,omitempty"`
+	Privileged               *bool           `json:"privileged,omitempty" yaml:"privileged,omitempty"`
+	Capabilities             *Capabilities   `json:"capabilities,omitempty" yaml:"capabilities,omitempty"`
+	SeccompProfile           *SeccompProfile `json:"seccompProfile,omitempty" yaml:"seccompProfile,omitempty"`
+}
+
+// PodSecurityContext holds Pod-wide security settings.
+type PodSecurityContext struct {
+	RunAsUser      *int64          `json:"runAsUser,omitempty" yaml:"runAsUser,omitempty"`
+	RunAsGroup     *int64          `json:"runAsGroup,omitempty" yaml:"runAsGroup,omitempty"`
+	RunAsNonRoot   *bool           `json:"runAsNonRoot,omitempty" yaml:"runAsNonRoot,omitempty"`
+	FSGroup        *int64          `json:"fsGroup,omitempty" yaml:"fsGroup,omitempty"`
+	SeccompProfile *SeccompProfile `json:"seccompProfile,omitempty" yaml:"seccompProfile,omitempty"`
 }
 
 type Container struct {
-	Name           string               `json:"name" yaml:"name"`
-	Image          string               `json:"image" yaml:"image"`
-	Command        []string             `json:"command,omitempty" yaml:"command,omitempty"`
-	Args           []string             `json:"args,omitempty" yaml:"args,omitempty"`
-	Ports          []ContainerPort      `json:"ports,omitempty" yaml:"ports,omitempty"`
-	Env            []EnvVar             `json:"env,omitempty" yaml:"env,omitempty"`
-	EnvFrom        []EnvFromSource      `json:"envFrom,omitempty" yaml:"envFrom,omitempty"`
-	Resources      ResourceRequirements `json:"resources,omitempty" yaml:"resources,omitempty"`
-	VolumeMounts   []VolumeMount        `json:"volumeMounts,omitempty" yaml:"volumeMounts,omitempty"`
-	ReadinessProbe *Probe               `json:"readinessProbe,omitempty" yaml:"readinessProbe,omitempty"`
-	LivenessProbe  *Probe               `json:"livenessProbe,omitempty" yaml:"livenessProbe,omitempty"`
+	Name            string               `json:"name" yaml:"name"`
+	Image           string               `json:"image" yaml:"image"`
+	Command         []string             `json:"command,omitempty" yaml:"command,omitempty"`
+	Args            []string             `json:"args,omitempty" yaml:"args,omitempty"`
+	Ports           []ContainerPort      `json:"ports,omitempty" yaml:"ports,omitempty"`
+	Env             []EnvVar             `json:"env,omitempty" yaml:"env,omitempty"`
+	EnvFrom         []EnvFromSource      `json:"envFrom,omitempty" yaml:"envFrom,omitempty"`
+	Resources       ResourceRequirements `json:"resources,omitempty" yaml:"resources,omitempty"`
+	VolumeMounts    []VolumeMount        `json:"volumeMounts,omitempty" yaml:"volumeMounts,omitempty"`
+	ReadinessProbe  *Probe               `json:"readinessProbe,omitempty" yaml:"readinessProbe,omitempty"`
+	LivenessProbe   *Probe               `json:"livenessProbe,omitempty" yaml:"livenessProbe,omitempty"`
+	StartupProbe    *Probe               `json:"startupProbe,omitempty" yaml:"startupProbe,omitempty"`
+	SecurityContext *SecurityContext     `json:"securityContext,omitempty" yaml:"securityContext,omitempty"`
 }
 
 type ConfigMapVolumeSource struct {
@@ -122,6 +163,14 @@ type PodSpec struct {
 	Volumes       []Volume    `json:"volumes,omitempty" yaml:"volumes,omitempty"`
 	RestartPolicy string      `json:"restartPolicy,omitempty" yaml:"restartPolicy,omitempty"`
 	NodeName      string      `json:"nodeName,omitempty" yaml:"nodeName,omitempty"`
+	// ServiceAccountName is the identity the Pod's processes use with the API server.
+	ServiceAccountName           string              `json:"serviceAccountName,omitempty" yaml:"serviceAccountName,omitempty"`
+	AutomountServiceAccountToken *bool               `json:"automountServiceAccountToken,omitempty" yaml:"automountServiceAccountToken,omitempty"`
+	SecurityContext              *PodSecurityContext `json:"securityContext,omitempty" yaml:"securityContext,omitempty"`
+	NodeSelector                 map[string]string   `json:"nodeSelector,omitempty" yaml:"nodeSelector,omitempty"`
+	HostNetwork                  bool                `json:"hostNetwork,omitempty" yaml:"hostNetwork,omitempty"`
+	HostPID                      bool                `json:"hostPID,omitempty" yaml:"hostPID,omitempty"`
+	HostIPC                      bool                `json:"hostIPC,omitempty" yaml:"hostIPC,omitempty"`
 }
 
 type ContainerStatus struct {
@@ -132,6 +181,20 @@ type ContainerStatus struct {
 	State        string `json:"state"`  // waiting | running | terminated
 	Reason       string `json:"reason"` // ContainerCreating, ErrImagePull, CrashLoopBackOff, ...
 	Message      string `json:"message,omitempty"`
+	// LastState and ExitCode describe the most recent termination.
+	LastState string `json:"lastState,omitempty"`
+	ExitCode  int    `json:"exitCode,omitempty"`
+	// Started is true once the startup probe (if any) has succeeded.
+	Started bool `json:"started,omitempty"`
+	// StartTick is the tick the current container instance started running.
+	StartTick int64 `json:"startTick,omitempty"`
+	// ProbeFailures counts consecutive liveness failures of a running app.
+	ProbeFailures int `json:"probeFailures,omitempty"`
+	// ProbeLoop marks a container the kubelet keeps killing because a probe
+	// can never pass; it stays in CrashLoopBackOff until the Pod is replaced.
+	ProbeLoop bool `json:"probeLoop,omitempty"`
+	// PreviousLogs are the log lines of the last terminated instance.
+	PreviousLogs []string `json:"previousLogs,omitempty"`
 }
 
 type PodStatus struct {
@@ -214,6 +277,10 @@ type ReplicaSet struct {
 	Revision     int    `json:"revision"`
 	TemplateHash string `json:"templateHash"`
 	ChangeCause  string `json:"changeCause,omitempty"`
+	// CreateError is the last reason the API server rejected a new Pod
+	// (quota, LimitRange); empty once Pods can be created again.
+	CreateError string `json:"createError,omitempty"`
+	CreateTick  int64  `json:"createTick,omitempty"`
 }
 
 type ServicePort struct {

@@ -276,7 +276,7 @@ func (c *Cluster) SecretManifest(s *Secret) map[string]any {
 
 func (c *Cluster) NamespaceManifest(n *Namespace) map[string]any {
 	md := metaManifest(n.Metadata, false)
-	md["labels"] = map[string]string{"kubernetes.io/metadata.name": n.Metadata.Name}
+	md["labels"] = c.namespaceLabels(n.Metadata.Name)
 	return map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": md, "spec": map[string]any{"finalizers": []any{"kubernetes"}}, "status": map[string]any{"phase": "Active"}}
 }
 

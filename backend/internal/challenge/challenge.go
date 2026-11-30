@@ -31,9 +31,16 @@ type Requirement struct {
 	Secret      string            `json:"secret,omitempty" yaml:"secret,omitempty"`
 	Resource    string            `json:"resource,omitempty" yaml:"resource,omitempty"` // cpu | memory
 	Min         int               `json:"min,omitempty" yaml:"min,omitempty"`
-	Claim       string            `json:"claim,omitempty" yaml:"claim,omitempty"`           // PersistentVolumeClaim name
-	MountPath   string            `json:"mount_path,omitempty" yaml:"mount_path,omitempty"` // where a claim is mounted
-	Path        string            `json:"path,omitempty" yaml:"path,omitempty"`             // file path inside a volume
+	Claim       string            `json:"claim,omitempty" yaml:"claim,omitempty"`               // PersistentVolumeClaim name
+	MountPath   string            `json:"mount_path,omitempty" yaml:"mount_path,omitempty"`     // where a claim is mounted
+	Path        string            `json:"path,omitempty" yaml:"path,omitempty"`                 // file path inside a volume, or an HTTP path
+	Host        string            `json:"host,omitempty" yaml:"host,omitempty"`                 // HTTP host name (Ingress rules)
+	Service     string            `json:"service,omitempty" yaml:"service,omitempty"`           // Service a request must reach
+	URL         string            `json:"url,omitempty" yaml:"url,omitempty"`                   // URL fetched by http_get / connectivity
+	From        string            `json:"from,omitempty" yaml:"from,omitempty"`                 // client Pod (name or deployment/NAME); empty = outside the cluster
+	User        string            `json:"user,omitempty" yaml:"user,omitempty"`                 // identity for can_i
+	Verb        string            `json:"verb,omitempty" yaml:"verb,omitempty"`                 // API verb for can_i
+	APIResource string            `json:"api_resource,omitempty" yaml:"api_resource,omitempty"` // API resource for can_i (pods, deployments, pods/log)
 }
 
 // Question is a knowledge-check item. Answers never leave the server.
@@ -109,6 +116,36 @@ var requirementTypes = map[string][]string{
 	"statefulset_ready":          {"name", "expected"},
 	"statefulset_storage":        {"name"},
 	"service_headless":           {"name"},
+	"quota_exists":               {"name"},
+	"quota_hard":                 {"name", "key", "value"},
+	"limitrange_exists":          {"name"},
+	"limitrange_default":         {"name", "resource", "key", "value"},
+	"pod_qos":                    {"name", "value"},
+	"deployment_probe":           {"name", "key"},
+	"hpa_exists":                 {"name"},
+	"hpa_config":                 {"name", "deployment"},
+	"hpa_scaled":                 {"name", "min"},
+	"ingress_exists":             {"name"},
+	"ingress_routes":             {"host", "path", "service"},
+	"ingress_tls":                {"name", "host", "secret"},
+	"http_get":                   {"url"},
+	"connectivity":               {"url", "value"},
+	"secret_type":                {"name", "value"},
+	"serviceaccount_exists":      {"name"},
+	"role_exists":                {"name"},
+	"rolebinding_exists":         {"name"},
+	"can_i":                      {"user", "verb", "api_resource", "value"},
+	"deployment_service_account": {"name", "value"},
+	"deployment_restricted":      {"name"},
+	"namespace_label":            {"name", "key", "value"},
+	"networkpolicy_exists":       {"name"},
+	"helm_release":               {"name"},
+	"helm_release_value":         {"name", "key", "value"},
+	"helm_release_revision_min":  {"name", "min"},
+	"node_schedulable":           {"name"},
+	"pod_restarts_min":           {"name", "min"},
+	"helm_repo":                  {"name"},
+	"helm_release_absent":        {"name"},
 }
 
 // RequirementTypes lists supported validator types (for the admin UI).
@@ -176,6 +213,27 @@ func (d *Definition) Validate() error {
 					missing = r.Claim == ""
 				case "path":
 					missing = r.Path == ""
+				case "host":
+					missing = r.Host == ""
+				case "service":
+					missing = r.Service == ""
+				case "url":
+					missing = r.URL == ""
+				case "user":
+					missing = r.User == ""
+				case "verb":
+					missing = r.Verb == ""
+				case "api_resource":
+					missing = r.APIResource == ""
+				}
+				if r.Type == "can_i" && f == "value" && r.Value != "yes" && r.Value != "no" {
+					missing = true
+				}
+				if r.Type == "connectivity" && f == "value" && r.Value != "allowed" && r.Value != "blocked" {
+					missing = true
+				}
+				if r.Type == "deployment_probe" && f == "key" && r.Key != "liveness" && r.Key != "readiness" && r.Key != "startup" {
+					missing = true
 				}
 				if missing {
 					errs = append(errs, fmt.Sprintf("requirements[%d] (%s): field %q is required", i, r.Type, f))

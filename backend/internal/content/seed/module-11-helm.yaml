@@ -1,14 +1,514 @@
 id: m11-helm
 title: Helm and application packaging
-goal: Package and deploy applications repeatably.
-summary: Charts, values, releases, upgrades and rollbacks.
-coming_soon: true
-planned:
-  - "What Helm is"
-  - "Charts"
-  - "Values"
-  - "Templates"
-  - "Releases, upgrades and rollbacks"
-  - "Challenge: install a chart with custom values, then upgrade and roll back"
-lessons: []
-challenges: []
+goal: Package and deploy applications consistently and repeatably.
+summary: Chart repositories, templates and values, installs, upgrades, rollbacks and release management.
+coming_soon: false
+planned: []
+lessons:
+  - id: what-helm-solves
+    title: What Helm solves
+    est_minutes: 12
+    body:
+      summary: Why copy-pasted manifests don't scale, and how charts, releases and repositories fix that.
+      objectives:
+        - Explain charts, values, releases and repositories
+        - Add a chart repository and find charts in it
+        - Read a chart's metadata and default values
+      lab_template: helm-start
+      sections:
+        - type: markdown
+          title: The copy-paste problem
+          content: |
+            A real application is a Deployment, a Service, an Ingress, a ConfigMap, an autoscaler... and you
+            need it in dev, staging and production with slightly different settings: replicas, image tags,
+            host names, resources. Copying the YAML three times and editing it by hand drifts quickly, and
+            there's no record of what's installed or how to undo a change.
+
+            **Helm** is the package manager for Kubernetes:
+
+            | Term | Meaning |
+            |---|---|
+            | **Chart** | a package: templated manifests plus a `values.yaml` of defaults and a `Chart.yaml` with name and version |
+            | **Values** | the settings you pass in (`-f my-values.yaml`, `--set key=value`), merged over the defaults |
+            | **Release** | one installed instance of a chart, with a name, a namespace and numbered **revisions** |
+            | **Repository** | an HTTP server (or OCI registry) that hosts charts |
+
+            Helm renders the templates with your values into plain Kubernetes manifests and applies them.
+            Nothing Helm-specific runs in the cluster; Helm 3 stores each release revision in a Secret in the
+            release's namespace.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart LR
+              R["repository<br/>kubelab/webapp 0.2.0"] --> C["chart<br/>templates + values.yaml"]
+              V["your values<br/>-f / --set"] --> T["helm renders"]
+              C --> T
+              T --> M["plain manifests"]
+              M --> K["API server"]
+              K --> S["release shop, revision 1<br/>(stored in a Secret)"]
+        - type: terminal_exercise
+          id: add-repo
+          title: "Practice: add a repository"
+          instructions: |
+            Helm starts with no repositories. Add the lab's repository under the name `kubelab` and list what
+            it offers. `--versions` shows every published chart version.
+          commands:
+            - helm repo add kubelab https://charts.kubelab.test
+            - helm repo list
+            - helm search repo kubelab
+            - helm search repo webapp --versions
+          checks:
+            - type: helm_repo
+              name: kubelab
+        - type: terminal_exercise
+          id: inspect-chart
+          title: "Look: read before you install"
+          optional: true
+          instructions: |
+            A chart's README and default values are its documentation. Every key in `values.yaml` is
+            something you can change at install time.
+          commands:
+            - helm show chart kubelab/webapp
+            - helm show values kubelab/webapp
+            - helm show readme kubelab/webapp
+        - type: callout
+          variant: info
+          title: OCI registries
+          content: |
+            Many projects now publish charts to container registries instead of classic repositories:
+            `helm install my-release oci://registry.example.com/charts/app --version 1.2.3`. No `helm repo add`
+            is needed for those.
+      knowledge_check:
+        - id: q-terms
+          kind: match
+          prompt: Match each Helm term with its meaning.
+          slots: ["Chart", "Release", "Values", "Repository"]
+          options: ["A package of templated manifests", "An installed instance with numbered revisions", "Settings merged over the chart's defaults", "Where charts are published"]
+          matches:
+            "Chart": "A package of templated manifests"
+            "Release": "An installed instance with numbered revisions"
+            "Values": "Settings merged over the chart's defaults"
+            "Repository": "Where charts are published"
+        - id: q-cluster
+          kind: single
+          prompt: Where does Helm 3 keep track of installed releases?
+          options: ["In a Tiller Pod in kube-system", "In Secrets in the release's namespace", "Only on the machine that ran helm install"]
+          answer: [1]
+
+  - id: templates-and-values
+    title: Templates and values
+    est_minutes: 18
+    body:
+      summary: See how values flow into templates, render a chart locally, and install it with your own values.
+      objectives:
+        - Read a chart template and find the values it uses
+        - Render a chart with helm template and --set
+        - Install a release with a values file
+      lab_template: helm-values
+      sections:
+        - type: markdown
+          title: Go templates over YAML
+          content: |
+            Chart templates are Kubernetes manifests with `{{ }}` placeholders, rendered with Go's template
+            language:
+
+            - `{{ .Values.replicaCount }}` reads a value; `{{ .Release.Name }}`, `{{ .Release.Namespace }}` and
+              `{{ .Chart.AppVersion }}` describe the release and chart.
+            - `{{- if .Values.ingress.enabled }} ... {{- end }}` includes a block (or a whole file) conditionally.
+            - `| default`, `| quote`, `| toYaml | nindent 12` transform values; `include` reuses helpers defined
+              in `_helpers.tpl` (names and labels, so every object is labelled the same way).
+            - `required "message" .Values.x` stops the install with that message if a value is missing.
+        - type: code
+          language: text
+          title: templates/deployment.yaml in kubelab/webapp (excerpt)
+          content: |
+            apiVersion: apps/v1
+            kind: Deployment
+            metadata:
+              name: {{ include "webapp.fullname" . }}          # shop + webapp -> shop-webapp
+              labels:
+                {{- include "webapp.labels" . | nindent 4 }}
+            spec:
+              {{- if not .Values.autoscaling.enabled }}
+              replicas: {{ .Values.replicaCount }}
+              {{- end }}
+              template:
+                spec:
+                  containers:
+                    - name: {{ .Chart.Name }}
+                      image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+                      {{- with .Values.resources }}
+                      resources:
+                        {{- toYaml . | nindent 12 }}
+                      {{- end }}
+        - type: terminal_exercise
+          id: render
+          title: "Look: render without installing"
+          optional: true
+          instructions: |
+            `helm template` prints the manifests a release *would* create, without touching the cluster. Change
+            values with `--set` and compare. `--show-only` limits the output to one template file.
+          commands:
+            - helm template shop kubelab/webapp
+            - helm template shop kubelab/webapp --set replicaCount=5 --show-only templates/deployment.yaml
+            - helm template shop kubelab/webapp --set ingress.enabled=true
+            - helm template shop kubelab/webapp --set ingress.enabled=true --set ingress.host=shop.example.com --show-only templates/ingress.yaml
+        - type: code
+          language: yaml
+          title: shop-values.yaml (in your lab)
+          content: |
+            # Values for the shop release. Anything not set here keeps the chart's default.
+            replicaCount: 3
+
+            service:
+              type: NodePort
+
+            resources:
+              requests:
+                cpu: 50m
+                memory: 32Mi
+        - type: terminal_exercise
+          id: install-with-values
+          title: "Practice: install with a values file"
+          instructions: |
+            Install the release `shop` from `kubelab/webapp` with `shop-values.yaml`. Helm prints the release
+            status and the chart's NOTES. Then look at what it created: every object carries the release's
+            labels.
+          commands:
+            - helm install shop kubelab/webapp -f shop-values.yaml
+            - helm list
+            - kubectl get all -l app.kubernetes.io/instance=shop
+            - helm get values shop
+          checks:
+            - type: helm_release
+              name: shop
+            - type: helm_release_value
+              name: shop
+              key: replicaCount
+              value: "3"
+            - type: helm_release_value
+              name: shop
+              key: service.type
+              value: NodePort
+            - type: deployment_healthy
+              name: shop-webapp
+        - type: callout
+          variant: tip
+          title: Precedence
+          content: |
+            Later sources win: chart defaults, then each `-f` file in order, then `--set` flags. Keep
+            per-environment settings in files (`values-staging.yaml`, `values-prod.yaml`) under version control,
+            and use `--set` only for one-offs such as an image tag from CI.
+      knowledge_check:
+        - id: q-precedence
+          kind: single
+          prompt: "values.yaml says replicaCount: 2, my-values.yaml says 3, and you also pass --set replicaCount=5. What's used?"
+          options: ["2", "3", "5"]
+          answer: [2]
+        - id: q-template
+          kind: single
+          prompt: What does `helm template` do?
+          options: ["Installs the chart without values", "Renders the manifests locally without changing the cluster", "Creates a new chart skeleton"]
+          answer: [1]
+        - id: q-required
+          kind: single
+          prompt: "A template contains `{{ required \"set auth.password\" .Values.auth.password }}` and you install without that value. What happens?"
+          options: ["The password is empty", "Helm stops with the message 'set auth.password' and creates nothing", "Helm generates a random password"]
+          answer: [1]
+
+  - id: upgrade-and-rollback
+    title: Upgrades and rollbacks
+    est_minutes: 16
+    body:
+      summary: Change a release safely, recover from a bad upgrade, and avoid the --reuse-values trap.
+      objectives:
+        - Upgrade a release to a new chart version
+        - Explain what happens to earlier --set values on upgrade
+        - Roll back to an earlier revision
+      lab_template: helm-installed
+      sections:
+        - type: markdown
+          title: Revisions
+          content: |
+            Every `helm upgrade` renders the chart again and applies the difference, creating a new
+            **revision**. Objects the new revision no longer contains are deleted.
+
+            One behaviour surprises everyone: by default `helm upgrade` uses the chart's defaults **plus only
+            the values you pass on this command**. Values from earlier `--set` flags are forgotten. Use
+            `--reuse-values` to keep them, or better, always pass the same values files.
+
+            `helm rollback RELEASE REVISION` re-applies an earlier revision's manifests **as a new revision**.
+            History is never rewritten: after rolling back from 2 to 1 you're at revision 3.
+        - type: terminal_exercise
+          id: upgrade-chart
+          title: "Practice: upgrade the chart, keep the values"
+          instructions: |
+            `shop` runs chart 0.1.0 (nginx 1.26) with `replicaCount=3`, set with `--set` at install time.
+            Upgrade to chart version 0.2.0 **keeping** that value.
+          commands:
+            - helm history shop
+            - helm upgrade shop kubelab/webapp --version 0.2.0 --reuse-values
+            - helm history shop
+            - kubectl get deployment shop-webapp -o wide
+          checks:
+            - type: helm_release_revision_min
+              name: shop
+              min: 2
+            - type: helm_release_value
+              name: shop
+              key: replicaCount
+              value: "3"
+            - type: deployment_image
+              name: shop-webapp
+              image: nginx:1.27
+        - type: terminal_exercise
+          id: bad-upgrade
+          title: "Practice: a bad upgrade, then a rollback"
+          instructions: |
+            Someone sets an image tag that doesn't exist. The new Pods can't pull it (the old ones keep
+            serving, thanks to the rolling update). Roll back to the working revision.
+          commands:
+            - helm upgrade shop kubelab/webapp --reuse-values --set image.tag=1.99
+            - kubectl get pods
+            - helm history shop
+            - helm rollback shop 2
+            - helm history shop
+          checks:
+            - type: helm_release_revision_min
+              name: shop
+              min: 4
+            - type: deployment_healthy
+              name: shop-webapp
+            - type: deployment_image
+              name: shop-webapp
+              image: nginx:1.27
+        - type: terminal_exercise
+          id: atomic
+          title: "Try it: --atomic"
+          optional: true
+          instructions: |
+            `--atomic` waits for the new Pods to become ready and rolls back automatically if they don't. In CI
+            that turns a broken release into a failed pipeline instead of a broken environment.
+          commands:
+            - helm upgrade shop kubelab/webapp --reuse-values --set image.tag=1.99 --atomic
+            - helm history shop
+        - type: callout
+          variant: warning
+          title: Don't mix Helm and kubectl edits
+          content: |
+            `kubectl scale` or `kubectl set image` on objects Helm manages works until the next `helm upgrade`,
+            which puts back whatever the chart and values say. Make changes through values, so they survive.
+      knowledge_check:
+        - id: q-reuse
+          kind: single
+          prompt: You installed with `--set replicaCount=5`, then run `helm upgrade shop kubelab/webapp --set image.tag=1.27`. How many replicas?
+          options: ["5", "The chart default", "1"]
+          answer: [1]
+        - id: q-rollback-rev
+          kind: single
+          prompt: A release is at revision 4. You run `helm rollback app 2`. What's the release's revision afterwards?
+          options: ["2", "4", "5"]
+          answer: [2]
+
+  - id: release-management
+    title: Release management
+    est_minutes: 12
+    body:
+      summary: Find, inspect and remove releases across namespaces.
+      objectives:
+        - List releases and read their status, values and manifests
+        - Find Helm's release records in the cluster
+        - Uninstall a release
+      lab_template: helm-releases
+      sections:
+        - type: markdown
+          title: Everyday commands
+          content: |
+            | Command | Shows |
+            |---|---|
+            | `helm list` / `helm list -A` | releases in the namespace / everywhere |
+            | `helm status shop` | status and NOTES of the latest revision |
+            | `helm history shop` | every revision: chart, app version, status, description |
+            | `helm get values shop` (`--all`) | the values you supplied (merged with defaults) |
+            | `helm get manifest shop` | exactly what was applied |
+            | `helm uninstall shop` | deletes the release's objects and its history |
+
+            Releases are **namespaced**: `helm list` without `-A` only shows the current namespace, and most
+            commands need `-n` for releases elsewhere.
+        - type: terminal_exercise
+          id: inspect-releases
+          title: "Look: what's installed"
+          optional: true
+          instructions: |
+            Find both releases, then look at Helm's own records: one Secret per revision, labelled
+            `owner=helm`.
+          commands:
+            - helm list
+            - helm list -A
+            - helm status old-demo -n demo
+            - helm get manifest shop
+            - kubectl get secrets -A -l owner=helm
+        - type: terminal_exercise
+          id: uninstall
+          title: "Practice: clean up an old release"
+          instructions: |
+            `old-demo` in `demo` is no longer needed. Uninstall it, then check that its Deployment, Service and
+            release Secrets are gone.
+          commands:
+            - helm uninstall old-demo -n demo
+            - helm list -A
+            - kubectl get all,secrets -n demo
+          checks:
+            - type: helm_release_absent
+              name: old-demo
+              namespace: demo
+        - type: callout
+          variant: info
+          title: Beyond helm install
+          content: |
+            Teams rarely run `helm install` by hand in production. GitOps tools such as **Argo CD** and **Flux**
+            read charts and values from Git and keep the cluster in sync; **Helmfile** describes many releases
+            in one file. The concepts (charts, values, revisions) stay the same.
+      knowledge_check:
+        - id: q-namespace
+          kind: single
+          prompt: "`helm list` shows nothing, but you know a release exists. Most likely?"
+          options: ["Helm lost the release", "It's in another namespace; try helm list -A", "Releases are only visible to the user who installed them"]
+          answer: [1]
+        - id: q-manifest
+          kind: single
+          prompt: Which command shows exactly which Kubernetes objects a release created?
+          options: ["helm show values", "helm get manifest", "helm search repo"]
+          answer: [1]
+
+challenges:
+  - id: helm-catalog
+    title: Install and upgrade the catalog
+    definition:
+      kind: lab
+      summary: Install a chart with custom values into its own namespace, then upgrade it without losing them.
+      description: |
+        The catalog team wants their app deployed with Helm.
+
+        **Task:**
+
+        1. Install a release **`catalog`** of **`kubelab/webapp` version 0.1.0** into a new namespace
+           **`catalog`**, with **3 replicas** and a **NodePort** Service.
+        2. Upgrade the release to chart version **0.2.0**, keeping those settings.
+        3. All three replicas must be available, running the new chart's image.
+
+        The `kubelab` repository is already added.
+      lab_template: helm-catalog
+      passing_score: 70
+      requirements:
+        - type: helm_release
+          name: catalog
+          namespace: catalog
+        - type: helm_release_value
+          name: catalog
+          namespace: catalog
+          key: replicaCount
+          value: "3"
+        - type: helm_release_value
+          name: catalog
+          namespace: catalog
+          key: service.type
+          value: NodePort
+        - type: helm_release_revision_min
+          name: catalog
+          namespace: catalog
+          min: 2
+        - type: deployment_image
+          name: catalog-webapp
+          namespace: catalog
+          image: nginx:1.27
+        - type: available_replicas
+          name: catalog-webapp
+          namespace: catalog
+          expected: 3
+      hints:
+        - "`helm show values kubelab/webapp` lists the keys. `-n catalog --create-namespace` creates the namespace at install time."
+        - "`helm install catalog kubelab/webapp --version 0.1.0 -n catalog --create-namespace --set replicaCount=3 --set service.type=NodePort`."
+        - "An upgrade forgets earlier `--set` values unless you pass them again or add `--reuse-values`: `helm upgrade catalog kubelab/webapp --version 0.2.0 -n catalog --reuse-values`."
+      solution_notes: |
+        ```
+        helm install catalog kubelab/webapp --version 0.1.0 -n catalog --create-namespace --set replicaCount=3 --set service.type=NodePort
+        helm upgrade catalog kubelab/webapp --version 0.2.0 -n catalog --reuse-values
+        helm history catalog -n catalog
+        ```
+
+  - id: helm-rollback-drill
+    title: "Troubleshoot: the shop release is half broken"
+    definition:
+      kind: lab
+      summary: A Helm upgrade went wrong. Restore the last working version without uninstalling.
+      description: |
+        Last night's `helm upgrade` of the **`shop`** release left new Pods failing, while the old ones still
+        serve traffic. Nobody remembers what changed.
+
+        **Task:** restore the release to its last working configuration using Helm (don't uninstall it and don't
+        edit objects with kubectl), so that every `shop-webapp` Pod is Running and Ready.
+      lab_template: helm-bad-upgrade
+      passing_score: 70
+      requirements:
+        - type: helm_release_revision_min
+          name: shop
+          min: 3
+        - type: deployment_healthy
+          name: shop-webapp
+        - type: deployment_image
+          name: shop-webapp
+          image: nginx:1.26
+      hints:
+        - "`helm history shop` lists the revisions. Which one was the last that worked?"
+        - "`helm get values shop --revision 2` shows what the bad upgrade changed."
+        - "`helm rollback shop 1` re-deploys revision 1 as a new revision."
+      solution_notes: |
+        Revision 2 set `image.tag=1.99`, which doesn't exist.
+        ```
+        helm history shop
+        helm rollback shop 1
+        ```
+
+  - id: helm-quiz
+    title: Reading charts and releases
+    definition:
+      kind: quiz
+      summary: Predict what a chart renders and how releases behave.
+      description: |
+        Check that you can read a chart and predict Helm's behaviour. You need **80%** to pass.
+      passing_score: 80
+      questions:
+        - id: q-rendered
+          kind: multi
+          prompt: "`helm template web kubelab/webapp --set ingress.enabled=true --set ingress.host=web.example.com` renders which kinds? (select all that apply)"
+          options: ["Deployment", "Service", "Ingress", "HorizontalPodAutoscaler", "StatefulSet"]
+          answer: [0, 1, 2]
+          explanation: The HPA template only renders when autoscaling.enabled is true.
+        - id: q-name
+          kind: single
+          prompt: The webapp chart names objects with `printf "%s-%s" .Release.Name .Chart.Name`. What's the Deployment called for release `api`?
+          options: ["api", "webapp", "api-webapp", "webapp-api"]
+          answer: [2]
+        - id: q-autoscaling
+          kind: single
+          prompt: With `autoscaling.enabled=true` the deployment template omits `replicas`. Why?
+          options:
+            - It's a bug in the chart
+            - So that each helm upgrade doesn't reset the replica count the HPA chose
+            - HPAs require Deployments without replicas
+          answer: [1]
+        - id: q-order
+          kind: order
+          prompt: Put the steps of a safe chart upgrade in order.
+          options: ["helm show values for the new version", "helm template with your values and review the diff", "helm upgrade --atomic", "helm history to confirm the new revision"]
+          answer: [0, 1, 2, 3]
+        - id: q-rollback
+          kind: single
+          prompt: What does `helm rollback shop 1` do with revisions 2 and 3?
+          options: ["Deletes them", "Keeps them; it creates a new revision with revision 1's content", "Marks them failed and resets the counter to 1"]
+          answer: [1]
+      hints:
+        - Conditional templates render only when their value is true.
+        - Helm never rewrites history; rollbacks are new revisions.
+        - "--atomic undoes an upgrade whose Pods don't become ready."

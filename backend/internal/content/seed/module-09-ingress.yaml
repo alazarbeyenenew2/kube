@@ -1,14 +1,631 @@
 id: m9-ingress
 title: Ingress and external access
-goal: Route external HTTP traffic to services.
-summary: Ingress controllers, host and path routing, and TLS.
-coming_soon: true
-planned:
-  - "Ingress concept"
-  - "Ingress controllers"
-  - "Host-based routing"
-  - "Path-based routing"
-  - "TLS basics"
-  - "Challenge: route /api and / to two services"
-lessons: []
-challenges: []
+goal: Understand how HTTP traffic from outside reaches applications in the cluster.
+summary: NodePort and LoadBalancer Services, Ingress and ingress controllers, host and path routing, TLS, and the Gateway API.
+coming_soon: false
+planned: []
+lessons:
+  - id: service-exposure
+    title: ClusterIP, NodePort and LoadBalancer
+    est_minutes: 14
+    body:
+      summary: Reach an application from outside the cluster, and see what each Service type adds.
+      objectives:
+        - Explain why a ClusterIP can't be reached from outside the cluster
+        - Expose a Deployment with a NodePort and a LoadBalancer Service
+        - Compare the three Service types and their costs
+      lab_template: exposure-basics
+      sections:
+        - type: markdown
+          title: Three layers, each built on the one before
+          content: |
+            | Type | Reachable from | How |
+            |---|---|---|
+            | `ClusterIP` | inside the cluster only | a virtual IP that kube-proxy load-balances to the Pods |
+            | `NodePort` | anything that can reach a node | a ClusterIP **plus** the same port (30000–32767) opened on every node |
+            | `LoadBalancer` | the internet | a NodePort **plus** an external load balancer from the cloud provider, with its own IP |
+
+            A ClusterIP lives only in the cluster's network: a laptop has no route to `10.96.x.x`. That's
+            usually what you want for databases and internal APIs.
+
+            Each `LoadBalancer` Service costs a real cloud load balancer and a public IP. With twenty web apps,
+            that's twenty load balancers. Ingress (next lesson) shares one entry point between many apps.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart LR
+              U["your laptop"] --> LB["cloud load balancer<br/>203.0.113.x:80"]
+              U --> NP["node IP : NodePort<br/>172.18.0.3:30081"]
+              LB --> NP
+              NP --> CIP["ClusterIP 10.96.0.2:80"]
+              CIP --> P1["Pod"]
+              CIP --> P2["Pod"]
+        - type: callout
+          variant: info
+          title: Your terminal is "outside"
+          content: |
+            In this lab, `curl` typed directly in the terminal runs on **your machine, outside the cluster**.
+            It can reach node IPs (`172.18.0.3`, `172.18.0.4`), load balancer IPs, and host names in the lab's
+            public DNS (`*.example.com`). `kubectl exec POD -- curl ...` runs **inside** a Pod and can use
+            cluster DNS names.
+        - type: terminal_exercise
+          id: try-clusterip
+          title: "Look: a ClusterIP from outside"
+          optional: true
+          instructions: |
+            Find the `web` Service's cluster IP and try to reach it from your machine. It times out. From a Pod
+            inside the cluster the same Service answers at once.
+          commands:
+            - kubectl get service web
+            - curl http://<CLUSTER-IP>
+            - kubectl run client --image=busybox -- sleep 3600
+            - kubectl exec client -- wget -qO- http://web
+        - type: terminal_exercise
+          id: nodeport
+          title: "Practice: a NodePort"
+          instructions: |
+            Expose `web` again as a NodePort Service named `web-nodeport`. `get service` shows the node port
+            (the number after `80:`). Any node's IP plus that port reaches the app.
+          commands:
+            - kubectl expose deployment web --name=web-nodeport --type=NodePort --port=80
+            - kubectl get service web-nodeport
+            - kubectl get nodes -o wide
+            - curl http://172.18.0.3:<NODE-PORT>
+          checks:
+            - type: service_type
+              name: web-nodeport
+              service_type: NodePort
+        - type: terminal_exercise
+          id: loadbalancer
+          title: "Practice: a LoadBalancer"
+          instructions: |
+            Now a LoadBalancer Service named `web-lb`. The lab's cloud hands out an `EXTERNAL-IP` right away;
+            on a real cloud it shows `<pending>` for a minute while the load balancer is created.
+          commands:
+            - kubectl expose deployment web --name=web-lb --type=LoadBalancer --port=80
+            - kubectl get service web-lb
+            - curl http://<EXTERNAL-IP>
+          checks:
+            - type: service_type
+              name: web-lb
+              service_type: LoadBalancer
+      knowledge_check:
+        - id: q-types
+          kind: match
+          prompt: Match each need with the simplest Service type that meets it.
+          slots: ["An internal API used only by other Pods", "A quick test from a machine on the nodes' network", "A public website on a cloud provider"]
+          options: ["ClusterIP", "NodePort", "LoadBalancer"]
+          matches:
+            "An internal API used only by other Pods": ClusterIP
+            "A quick test from a machine on the nodes' network": NodePort
+            "A public website on a cloud provider": LoadBalancer
+        - id: q-layers
+          kind: single
+          prompt: What does a LoadBalancer Service also create?
+          options:
+            - Nothing else; it's a separate mechanism
+            - A NodePort and a ClusterIP, which the external load balancer sends traffic to
+            - An Ingress
+          answer: [1]
+
+  - id: ingress-controllers
+    title: Ingress and ingress controllers
+    est_minutes: 16
+    body:
+      summary: Route HTTP traffic for many applications through one entry point.
+      objectives:
+        - Explain the difference between an Ingress object and an ingress controller
+        - Install a controller and find the address Ingresses are served on
+        - Route a host name to a Service
+      lab_template: shop-apps
+      sections:
+        - type: markdown
+          title: Rules and the thing that enforces them
+          content: |
+            An **Ingress** is a list of HTTP routing rules: "requests for `shop.example.com` with a path
+            starting with `/api` go to Service `api` on port 80". On its own it does **nothing**.
+
+            An **ingress controller** is a reverse proxy (NGINX, Traefik, HAProxy, Envoy...) running as
+            ordinary Pods in the cluster. It watches Ingress objects, turns them into proxy configuration, and
+            is itself exposed with **one** LoadBalancer Service. All your HTTP apps share that single entry
+            point.
+
+            An **IngressClass** names a controller. An Ingress picks one with `spec.ingressClassName`; an
+            Ingress whose class no controller serves is silently ignored.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart LR
+              U["client"] -- "shop.example.com" --> LB["LoadBalancer Service<br/>ingress-nginx-controller"]
+              LB --> C["ingress-nginx Pod"]
+              I["Ingress shop<br/>(rules)"] -. "watched by" .-> C
+              C -- "/api" --> A["Service api"]
+              C -- "/" --> W["Service web"]
+        - type: code
+          language: yaml
+          title: shop-ingress.yaml
+          content: |
+            apiVersion: networking.k8s.io/v1
+            kind: Ingress
+            metadata:
+              name: shop
+            spec:
+              ingressClassName: nginx
+              rules:
+                - host: shop.example.com
+                  http:
+                    paths:
+                      - path: /
+                        pathType: Prefix
+                        backend:
+                          service:
+                            name: web
+                            port:
+                              number: 80
+        - type: terminal_exercise
+          id: rules-without-controller
+          title: "Practice: rules with nobody to follow them"
+          instructions: |
+            Apply the Ingress. It's created, but its `ADDRESS` stays empty and `shop.example.com` doesn't even
+            resolve: there's no controller, so nothing serves it.
+          commands:
+            - kubectl apply -f shop-ingress.yaml
+            - kubectl get ingress
+            - kubectl describe ingress shop
+            - curl http://shop.example.com/
+          checks:
+            - type: ingress_exists
+              name: shop
+        - type: terminal_exercise
+          id: install-controller
+          title: "Practice: install ingress-nginx"
+          instructions: |
+            `ingress-nginx.yaml` installs the controller into its own namespace with a LoadBalancer Service
+            and the `nginx` IngressClass. Once its Pod is ready, the Ingress gets the load balancer's IP as its
+            `ADDRESS`, and the lab's DNS points `*.example.com` at it.
+          commands:
+            - kubectl apply -f ingress-nginx.yaml
+            - kubectl get pods,services -n ingress-nginx
+            - kubectl get ingress shop
+            - curl http://shop.example.com/
+          checks:
+            - type: deployment_healthy
+              name: ingress-nginx-controller
+              namespace: ingress-nginx
+            - type: http_get
+              url: http://shop.example.com/
+              value: Kubelab Shop
+        - type: callout
+          variant: tip
+          title: Installing a controller for real
+          content: |
+            The usual way is the project's Helm chart (`helm install ingress-nginx ingress-nginx/ingress-nginx`)
+            or a managed add-on from your cloud. Many clouds also ship their own controllers that create a cloud
+            load balancer per Ingress.
+        - type: callout
+          variant: mistake
+          title: '"My Ingress has no ADDRESS"'
+          content: |
+            Check, in order: is a controller running (`kubectl get pods -A | grep ingress`)? Does
+            `ingressClassName` name an existing IngressClass (`kubectl get ingressclass`)? Is the controller's
+            Service a LoadBalancer with an external IP?
+      knowledge_check:
+        - id: q-nothing
+          kind: single
+          prompt: You create an Ingress in a cluster without an ingress controller. What happens to HTTP traffic?
+          options:
+            - Kubernetes routes it using kube-proxy
+            - Nothing; the Ingress is just stored, and no component acts on it
+            - The API server rejects the Ingress
+          answer: [1]
+        - id: q-why
+          kind: multi
+          prompt: What does an Ingress give you over one LoadBalancer Service per application? (select all that apply)
+          options:
+            - One shared external IP and load balancer for many apps
+            - Routing by host name and URL path
+            - TLS termination in one place
+            - Faster Pod scheduling
+          answer: [0, 1, 2]
+
+  - id: host-and-path-routing
+    title: Host and path routing
+    est_minutes: 16
+    body:
+      summary: Send requests to different Services by host name and URL path, and know how matches are chosen.
+      objectives:
+        - Route URL paths to different Services with Prefix and Exact paths
+        - Route different host names to different Services
+        - Predict which rule wins when several match
+      lab_template: routing-lab
+      sections:
+        - type: markdown
+          title: How a request finds its backend
+          content: |
+            For each request the controller:
+
+            1. picks the rules whose **host** matches the request's `Host` header (exact names beat
+               wildcards like `*.example.com`; a rule without a host matches everything);
+            2. among their paths, picks the **longest match**;
+            3. forwards the request, unchanged, to that backend Service.
+
+            `pathType` decides what "match" means:
+
+            | pathType | `path: /api` matches | doesn't match |
+            |---|---|---|
+            | `Prefix` | `/api`, `/api/`, `/api/orders` | `/apis`, `/` |
+            | `Exact` | `/api` only | `/api/`, `/api/orders` |
+
+            Prefix matching works on whole path segments: `/api` doesn't match `/apis`.
+        - type: terminal_exercise
+          id: path-routing
+          title: "Practice: send /api to the API"
+          instructions: |
+            Right now everything on `shop.example.com` goes to the frontend. Edit `shop-ingress.yaml` and add a
+            second path **before** `/`: `/api` with `pathType: Prefix` to Service `api` port 80. Apply it, then
+            compare `/api/orders` and `/`.
+          commands:
+            - kubectl apply -f shop-ingress.yaml
+            - curl http://shop.example.com/api/orders
+            - curl http://shop.example.com/
+            - kubectl describe ingress shop
+          checks:
+            - type: ingress_routes
+              host: shop.example.com
+              path: /api/orders
+              service: api
+            - type: http_get
+              url: http://shop.example.com/api/orders
+              value: hello from kubelab
+        - type: terminal_exercise
+          id: host-routing
+          title: "Practice: a second site on another host"
+          instructions: |
+            The `blog` Deployment and Service are running. Route `blog.example.com` to it with a second
+            Ingress, this time from the command line. `/*` in a rule means a Prefix match on `/`.
+          commands:
+            - kubectl create ingress blog --class=nginx --rule="blog.example.com/*=blog:80"
+            - kubectl get ingress
+            - curl http://blog.example.com/
+            - curl http://shop.example.com/
+          checks:
+            - type: ingress_routes
+              host: blog.example.com
+              path: /
+              service: blog
+        - type: terminal_exercise
+          id: host-header
+          title: "Try it: it's all about the Host header"
+          optional: true
+          instructions: |
+            Both host names resolve to the same IP. The controller tells them apart only by the `Host`
+            header, so you can reach either site through the raw IP. A host with no rule gets the controller's
+            404 page.
+          commands:
+            - kubectl get ingress
+            - "curl -H 'Host: blog.example.com' http://<ADDRESS>/"
+            - curl http://nothing-here.example.com/
+        - type: callout
+          variant: limitation
+          title: Simulator note
+          content: |
+            The lab's public DNS resolves every `*.example.com` and `*.kubelab.test` name to the ingress
+            controller's load balancer. In real life you create those DNS records yourself (or use a tool such
+            as external-dns).
+      knowledge_check:
+        - id: q-winner
+          kind: single
+          prompt: "An Ingress has `/` (Prefix) → web and `/api` (Prefix) → api. Where does `/api/v1/users` go?"
+          options: ["web, because / is listed first", "api, because it's the longest matching path", "Both, alternately"]
+          answer: [1]
+        - id: q-exact
+          kind: multi
+          prompt: "`path: /login` with `pathType: Exact`. Which requests match? (select all that apply)"
+          options: ["/login/", "/login", "/login?next=/home", "/login/reset"]
+          answer: [1, 2]
+          explanation: Query strings are not part of the path, so /login?next=/home has the path /login.
+        - id: q-prefix
+          kind: single
+          prompt: "Does `path: /api` with `pathType: Prefix` match `/apis`?"
+          options: ["Yes", "No, Prefix matches whole path segments"]
+          answer: [1]
+
+  - id: tls-and-gateway-api
+    title: TLS and the Gateway API
+    est_minutes: 16
+    body:
+      summary: Serve HTTPS from the ingress controller, and see where the Gateway API is going.
+      objectives:
+        - Store a certificate in a TLS Secret and use it in an Ingress
+        - Verify the certificate the controller presents
+        - Describe what the Gateway API adds over Ingress
+      lab_template: tls-lab
+      sections:
+        - type: markdown
+          title: Terminate TLS at the edge
+          content: |
+            With TLS on the Ingress, the controller decrypts HTTPS and forwards plain HTTP to the Pods
+            ("TLS termination"). Apps don't need certificates; you manage them in one place.
+
+            1. Put the certificate and its private key in a Secret of type `kubernetes.io/tls`
+               (`kubectl create secret tls NAME --cert=... --key=...`).
+            2. List the host and the Secret under `spec.tls` of the Ingress. The Secret must be in the
+               Ingress's namespace.
+
+            ingress-nginx then also **redirects plain HTTP to HTTPS** for that host (308 Permanent Redirect).
+            For a host without a matching certificate it presents its built-in *Fake Certificate*, which no
+            client trusts.
+        - type: code
+          language: yaml
+          title: The tls section
+          content: |
+            apiVersion: networking.k8s.io/v1
+            kind: Ingress
+            metadata:
+              name: shop
+            spec:
+              ingressClassName: nginx
+              tls:
+                - hosts:
+                    - shop.example.com
+                  secretName: shop-tls
+              rules:
+                - host: shop.example.com
+                  http:
+                    paths:
+                      - path: /
+                        pathType: Prefix
+                        backend:
+                          service:
+                            name: web
+                            port:
+                              number: 80
+        - type: terminal_exercise
+          id: create-tls-secret
+          title: "Practice: a TLS Secret"
+          instructions: |
+            The lab has a certificate and key for `shop.example.com` in `tls.crt` and `tls.key`. First see what
+            HTTPS does without them, then store them in a Secret named `shop-tls`.
+          commands:
+            - curl https://shop.example.com/
+            - curl -k https://shop.example.com/
+            - kubectl create secret tls shop-tls --cert=tls.crt --key=tls.key
+            - kubectl get secret shop-tls
+          checks:
+            - type: secret_type
+              name: shop-tls
+              value: kubernetes.io/tls
+        - type: terminal_exercise
+          id: enable-tls
+          title: "Practice: serve HTTPS"
+          instructions: |
+            Add a `tls` section to `shop-ingress.yaml` for `shop.example.com` using `shop-tls`, and apply it.
+            `curl -v` shows the certificate the controller presents; plain HTTP now redirects.
+          commands:
+            - kubectl apply -f shop-ingress.yaml
+            - curl -v https://shop.example.com/
+            - curl -i http://shop.example.com/
+          checks:
+            - type: ingress_tls
+              name: shop
+              host: shop.example.com
+              secret: shop-tls
+            - type: http_get
+              url: https://shop.example.com/
+              value: Kubelab Shop
+        - type: callout
+          variant: tip
+          title: Don't manage certificates by hand
+          content: |
+            In production, **cert-manager** requests certificates from Let's Encrypt (or your company CA),
+            stores them in TLS Secrets and renews them before they expire. You only add an annotation to the
+            Ingress.
+        - type: markdown
+          title: The Gateway API
+          content: |
+            Ingress is deliberately small: HTTP host and path routing plus TLS. Anything more (header
+            matching, traffic splitting, TCP/gRPC routing, rewrites) ends up in controller-specific
+            **annotations** that don't work across controllers.
+
+            The **Gateway API** is its successor, built into upstream Kubernetes as CRDs:
+
+            | Resource | Owned by | Says |
+            |---|---|---|
+            | `GatewayClass` | the platform provider | which implementation (like IngressClass) |
+            | `Gateway` | the cluster operator | listeners: ports, protocols, TLS certificates, which namespaces may attach routes |
+            | `HTTPRoute` (and `GRPCRoute`, `TLSRoute`...) | application teams | matching (host, path, headers) and weighted backends |
+
+            The split lets a platform team own the entry point while app teams own their routes. Ingress
+            isn't going away, but new features land in the Gateway API.
+        - type: code
+          language: yaml
+          title: An HTTPRoute with a 90/10 canary (not simulated in this lab)
+          content: |
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: HTTPRoute
+            metadata:
+              name: shop
+            spec:
+              parentRefs:
+                - name: public-gateway
+              hostnames: ["shop.example.com"]
+              rules:
+                - matches:
+                    - path: {type: PathPrefix, value: /api}
+                  backendRefs:
+                    - {name: api-v1, port: 80, weight: 90}
+                    - {name: api-v2, port: 80, weight: 10}
+                # ... more rules
+      knowledge_check:
+        - id: q-secret-type
+          kind: single
+          prompt: Which Secret does an Ingress TLS section expect?
+          options:
+            - An Opaque Secret with keys cert and key, in any namespace
+            - A kubernetes.io/tls Secret with tls.crt and tls.key, in the Ingress's namespace
+            - A ConfigMap with the certificate
+          answer: [1]
+        - id: q-fake
+          kind: single
+          prompt: "`curl https://shop.example.com` fails with 'self-signed certificate (Kubernetes Ingress Controller Fake Certificate)'. What's the likely cause?"
+          options:
+            - The Pods don't support HTTPS
+            - No TLS entry with a valid Secret covers that host, so the controller uses its default certificate
+            - The Service is ClusterIP
+          answer: [1]
+        - id: q-gateway
+          kind: match
+          prompt: Which Gateway API resource does each team usually own?
+          slots: ["Platform provider", "Cluster operator", "Application team"]
+          options: ["GatewayClass", "Gateway", "HTTPRoute"]
+          matches:
+            "Platform provider": GatewayClass
+            "Cluster operator": Gateway
+            "Application team": HTTPRoute
+
+challenges:
+  - id: two-sites
+    title: Two sites, one entry point
+    definition:
+      kind: lab
+      summary: Expose two applications on their own host names through the ingress controller.
+      description: |
+        ingress-nginx is installed. Two Deployments are running but nobody can reach them: **`store`** (a web
+        shop on container port 3000) and **`blog`** (Apache on port 80).
+
+        **Task:**
+
+        1. Give each Deployment a ClusterIP Service with the same name, listening on **port 80**.
+        2. Create an Ingress named **`public`** with class `nginx` that routes **`store.example.com`** to
+           `store` and **`blog.example.com`** to `blog`.
+        3. Both sites must answer from your machine: `curl http://store.example.com/` and
+           `curl http://blog.example.com/`.
+      lab_template: two-sites
+      passing_score: 70
+      requirements:
+        - type: service_exists
+          name: store
+        - type: service_target_port
+          name: store
+          target_port: 3000
+        - type: service_exists
+          name: blog
+        - type: ingress_exists
+          name: public
+        - type: ingress_routes
+          host: store.example.com
+          path: /
+          service: store
+        - type: ingress_routes
+          host: blog.example.com
+          path: /
+          service: blog
+        - type: http_get
+          url: http://store.example.com/
+          value: Kubelab Shop
+        - type: http_get
+          url: http://blog.example.com/
+          value: It works!
+      hints:
+        - Services first, then the Ingress. The store container listens on 3000, but the Service should listen on 80.
+        - "`kubectl expose deployment store --port=80 --target-port=3000`, and the same for blog without a target port."
+        - "One Ingress can hold several rules: `kubectl create ingress public --class=nginx --rule=\"store.example.com/*=store:80\" --rule=\"blog.example.com/*=blog:80\"`."
+      solution_notes: |
+        ```
+        kubectl expose deployment store --port=80 --target-port=3000
+        kubectl expose deployment blog --port=80
+        kubectl create ingress public --class=nginx --rule="store.example.com/*=store:80" --rule="blog.example.com/*=blog:80"
+        curl http://store.example.com/
+        curl http://blog.example.com/
+        ```
+
+  - id: fix-broken-ingress
+    title: "Troubleshoot: the shop is unreachable"
+    definition:
+      kind: lab
+      summary: An Ingress with several mistakes. Make the shop and its API reachable again.
+      description: |
+        After a "small cleanup" of `shop-ingress.yaml`, `http://shop.example.com/` stopped working, and the
+        mobile app's calls to `http://shop.example.com/api/orders` fail too.
+
+        **Task:** make both work again: `/` must reach the `web` frontend and every path under `/api` must reach
+        the `api` Service. Don't change the Services or Deployments; the problems are all in the Ingress.
+      lab_template: broken-ingress
+      passing_score: 70
+      requirements:
+        - type: ingress_routes
+          host: shop.example.com
+          path: /api/orders
+          service: api
+        - type: http_get
+          url: http://shop.example.com/api/orders
+          value: hello from kubelab
+        - type: http_get
+          url: http://shop.example.com/
+          value: Kubelab Shop
+      hints:
+        - "Start with `kubectl get ingress shop` and `kubectl describe ingress shop`. Why is there no ADDRESS? Compare with `kubectl get ingressclass`."
+        - "Once it's served, test each path with curl. `/api/orders` isn't `/api`: what does `pathType: Exact` mean?"
+        - "A backend port refers to the **Service** port, not the container port. `kubectl get svc web` shows which port the Service listens on."
+      solution_notes: |
+        Three mistakes: `ingressClassName: nginx-public` (no such class, so no controller serves it), `pathType: Exact`
+        on `/api` (matches only `/api` itself), and the web backend's port `3000` (the Service listens on 80).
+        ```yaml
+        spec:
+          ingressClassName: nginx
+          rules:
+            - host: shop.example.com
+              http:
+                paths:
+                  - path: /api
+                    pathType: Prefix
+                    backend: {service: {name: api, port: {number: 80}}}
+                  - path: /
+                    pathType: Prefix
+                    backend: {service: {name: web, port: {number: 80}}}
+        ```
+
+  - id: ingress-quiz
+    title: Getting traffic in
+    definition:
+      kind: quiz
+      summary: Choose the right way to expose an application and predict how Ingress routes requests.
+      description: |
+        Check that you can pick a Service type and predict Ingress routing. You need **80%** to pass.
+      passing_score: 80
+      questions:
+        - id: q-cost
+          kind: single
+          prompt: A team runs 15 public web apps on a cloud cluster, each with its own LoadBalancer Service. What does an ingress controller change?
+          options:
+            - Nothing; each app still needs its own load balancer
+            - The 15 apps can share one load balancer and route by host and path
+            - It removes the need for Services
+          answer: [1]
+        - id: q-route
+          kind: match
+          prompt: "Ingress rules: `shop.example.com` with `/` (Prefix) → web and `/api` (Prefix) → api; `*.example.com` with `/` → landing. Where does each request go?"
+          slots: ["shop.example.com/api/cart", "shop.example.com/apiary", "news.example.com/", "example.org/"]
+          options: ["api", "web", "landing", "404 from the controller"]
+          matches:
+            "shop.example.com/api/cart": api
+            "shop.example.com/apiary": web
+            "news.example.com/": landing
+            "example.org/": "404 from the controller"
+        - id: q-port
+          kind: single
+          prompt: "An Ingress backend says `port: {number: 3000}` but the Service listens on 80 (targetPort 3000). What happens?"
+          options:
+            - It works; the controller uses the targetPort
+            - The controller can't find port 3000 on the Service and returns 503
+            - The Pod receives traffic on port 80
+          answer: [1]
+        - id: q-tls-order
+          kind: order
+          prompt: Put the steps to serve HTTPS through an Ingress in order.
+          options: ["Obtain a certificate and key for the host", "Create a kubernetes.io/tls Secret in the Ingress's namespace", "Add the host and secretName under spec.tls", "Test with curl -v https://HOST/"]
+          answer: [0, 1, 2, 3]
+      hints:
+        - The controller picks the most specific host, then the longest matching path.
+        - Prefix matches whole path segments.
+        - Ingress backends refer to Service ports.

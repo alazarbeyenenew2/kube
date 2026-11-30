@@ -1,14 +1,484 @@
 id: m12-observability
 title: Observability and troubleshooting
-goal: Diagnose failures in a cluster systematically.
-summary: Logs, events, metrics and a repeatable troubleshooting workflow.
-coming_soon: true
-planned:
-  - "Logs"
-  - "Events"
-  - "Metrics"
-  - "Pod and node troubleshooting"
-  - "Networking and configuration errors"
-  - "Challenge: repair three intentionally broken resources"
-lessons: []
-challenges: []
+goal: Diagnose application and cluster problems systematically.
+summary: Events, describe, logs, metrics, the common failure states, and how Prometheus and Grafana fit in.
+coming_soon: false
+planned: []
+lessons:
+  - id: events-and-describe
+    title: Events and describe
+    est_minutes: 14
+    body:
+      summary: Start every investigation from what the cluster itself reports.
+      objectives:
+        - Follow a repeatable troubleshooting order
+        - Filter and sort events
+        - Read the Events section of kubectl describe
+      lab_template: events-lab
+      sections:
+        - type: markdown
+          title: A repeatable order
+          content: |
+            When something is broken, work from the outside in and let the cluster tell you what it knows:
+
+            1. **What's the state?** `kubectl get pods,deploy,svc -n NS` (add `-o wide` for nodes and IPs).
+            2. **What did the controllers say?** `kubectl describe` the object; read **Events** at the bottom.
+               For a Deployment with no Pods, describe its **ReplicaSet**.
+            3. **What did the app say?** `kubectl logs` (and `--previous` after a restart).
+            4. **What does it use?** `kubectl top pods/nodes`, `describe node` for requests.
+            5. **Can it be reached?** `get endpoints`, `exec` into a client Pod and `wget`/`nslookup`.
+
+            Events are short-lived (about an hour by default) and belong to an object (`pod/web-...`,
+            `replicaset/...`, `node/...`).
+        - type: code
+          language: text
+          title: Finding the interesting events
+          content: |
+            kubectl get events --field-selector type=Warning          # only warnings
+            kubectl get events --sort-by=.lastTimestamp               # oldest first, newest last
+            kubectl get events --field-selector involvedObject.name=web-7d9f-x2kq
+            kubectl get events -A --field-selector type=Warning       # the whole cluster
+        - type: terminal_exercise
+          id: find-warnings
+          title: "Practice: let the events point you"
+          instructions: |
+            Something in `default` is failing. Find the warnings, follow them to the object, and fix the cause.
+            The `web` team meant to deploy nginx **1.27**.
+          commands:
+            - kubectl get pods
+            - kubectl get events --field-selector type=Warning
+            - kubectl describe pod <a-web-pod>
+            - kubectl set image deployment/web nginx=nginx:1.27
+            - kubectl rollout status deployment/web
+          checks:
+            - type: deployment_image
+              name: web
+              image: nginx:1.27
+            - type: deployment_healthy
+              name: web
+        - type: callout
+          variant: tip
+          title: Status words to recognise
+          content: |
+            `ErrImagePull`/`ImagePullBackOff`: the image can't be pulled. `CreateContainerConfigError`: a
+            ConfigMap, Secret or key it references is missing. `CrashLoopBackOff`: the process keeps exiting.
+            `Pending`: no node fits, or a volume isn't ready. `Running 0/1`: a readiness probe fails.
+      knowledge_check:
+        - id: q-rs
+          kind: single
+          prompt: A Deployment shows 0/3 and there are no Pods at all. Where do you look?
+          options: ["kubectl logs deployment/NAME", "kubectl describe replicaset (FailedCreate events)", "kubectl top pods"]
+          answer: [1]
+        - id: q-warn
+          kind: single
+          prompt: Which command lists only warning events?
+          options: ["kubectl get events -l type=Warning", "kubectl get events --field-selector type=Warning", "kubectl describe events --warning"]
+          answer: [1]
+
+  - id: logs-and-crashloops
+    title: Logs and CrashLoopBackOff
+    est_minutes: 14
+    body:
+      summary: Read what a crashing container said before it died, and fix the common causes.
+      objectives:
+        - Use kubectl logs, --previous, --tail and -c
+        - Tell configuration crashes from bad releases
+        - Fix a missing setting and roll back a broken image
+      lab_template: crashloops
+      sections:
+        - type: markdown
+          title: Why containers crash
+          content: |
+            `CrashLoopBackOff` means the process exits, the kubelet restarts it, and the wait between restarts
+            grows (10s, 20s, 40s... up to 5 minutes). Common causes:
+
+            | Cause | Evidence |
+            |---|---|
+            | missing environment variable or config file | last log lines: "X is not set" |
+            | the command exits immediately (wrong `command`/`args`, a shell image with nothing to do) | exit code 0, `Completed` |
+            | a bug or failed migration in a new release | stack trace or fatal log line, after an image change |
+            | memory limit too low | `Last State: OOMKilled`, exit code 137, no log line |
+            | a liveness probe that kills a slow app | `Killing` events, `failed liveness probe` |
+
+            The current container may have just started and logged nothing yet: **`kubectl logs POD --previous`**
+            shows the output of the instance that crashed.
+        - type: terminal_exercise
+          id: fix-config-crash
+          title: "Practice: a missing setting"
+          instructions: |
+            `api` crashes as soon as it starts. Read its logs, then give it what it asks for: the value should be
+            `production`.
+          commands:
+            - kubectl get pods
+            - kubectl logs deployment/api
+            - kubectl set env deployment/api APP_MODE=production
+            - kubectl get pods
+          checks:
+            - type: deployment_healthy
+              name: api
+        - type: terminal_exercise
+          id: fix-bad-release
+          title: "Practice: a bad release"
+          instructions: |
+            `payments` runs `kubelab/transaction-service:1.1`. Its previous container's logs show a failed
+            database migration: a bug in 1.1, not in the cluster. Go back to `1.0`.
+          commands:
+            - kubectl logs deployment/payments --previous
+            - kubectl describe pod <the-payments-pod>
+            - kubectl set image deployment/payments transaction-service=kubelab/transaction-service:1.0
+            - kubectl rollout status deployment/payments
+          checks:
+            - type: deployment_image
+              name: payments
+              image: kubelab/transaction-service:1.0
+            - type: deployment_healthy
+              name: payments
+        - type: callout
+          variant: info
+          title: Logs in production
+          content: |
+            `kubectl logs` only reaches the current and the previous container of a Pod that still exists.
+            Production clusters ship logs to a central store (Loki, Elasticsearch, a cloud logging service)
+            with an agent such as Fluent Bit running on every node, so logs survive Pods.
+      knowledge_check:
+        - id: q-previous
+          kind: single
+          prompt: A Pod restarts every minute and `kubectl logs` shows only a start-up banner. What next?
+          options: ["kubectl logs POD --previous", "kubectl delete pod POD", "kubectl top pod POD"]
+          answer: [0]
+        - id: q-match
+          kind: match
+          prompt: Match the evidence with the cause.
+          slots: ["Last State OOMKilled, exit 137", "Log ends with 'DATABASE_URL is not set'", "Crashes started right after kubectl set image"]
+          options: ["Memory limit too low", "Missing configuration", "Bug in the new release"]
+          matches:
+            "Last State OOMKilled, exit 137": "Memory limit too low"
+            "Log ends with 'DATABASE_URL is not set'": "Missing configuration"
+            "Crashes started right after kubectl set image": "Bug in the new release"
+
+  - id: pending-pods
+    title: Pending Pods and node problems
+    est_minutes: 14
+    body:
+      summary: Read scheduler messages and fix capacity, cordon and selector problems.
+      objectives:
+        - Read a FailedScheduling message
+        - Cordon, drain and uncordon nodes
+        - Compare requests with node capacity
+      lab_template: pending-lab
+      sections:
+        - type: markdown
+          title: The scheduler explains itself
+          content: |
+            A `Pending` Pod without a node has a `FailedScheduling` event that counts every node and why it was
+            rejected:
+
+            `0/3 nodes are available: 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: },
+            1 node(s) were unschedulable, 1 Insufficient cpu.`
+
+            | Phrase | Meaning | Fix |
+            |---|---|---|
+            | `untolerated taint ... control-plane` | the control plane doesn't run workloads | normal; ignore |
+            | `were unschedulable` | the node is **cordoned** (`SchedulingDisabled`) | `kubectl uncordon` when maintenance is done |
+            | `Insufficient cpu/memory` | requests don't fit the node's remaining capacity | lower requests, free capacity, add nodes |
+            | `didn't match Pod's node affinity/selector` | `nodeSelector`/affinity names labels no node has | fix the selector or label a node |
+            | `volume node affinity conflict` / unbound claim | storage problems (module 6) | `describe pvc` |
+        - type: markdown
+          title: Maintenance on a node
+          content: |
+            `kubectl cordon NODE` stops new Pods from landing there. `kubectl drain NODE --ignore-daemonsets`
+            cordons it and evicts its Pods so their controllers recreate them elsewhere; Pods without a
+            controller are refused unless you add `--force`, because nothing would recreate them. After the
+            work, **`kubectl uncordon NODE`**, a step that's easy to forget.
+        - type: terminal_exercise
+          id: fix-pending
+          title: "Practice: room for the third replica"
+          instructions: |
+            One `big` replica is Pending. Read why, check the nodes, and fix it without changing the Deployment.
+          commands:
+            - kubectl get pods -o wide
+            - kubectl describe pod <the-pending-big-pod>
+            - kubectl get nodes
+            - kubectl uncordon worker-2
+            - kubectl get pods -o wide
+          checks:
+            - type: node_schedulable
+              name: worker-2
+            - type: deployment_healthy
+              name: big
+        - type: terminal_exercise
+          id: drain-node
+          title: "Try it: drain a node"
+          optional: true
+          instructions: |
+            Drain `worker-1` and watch its Pods move to `worker-2` (if they fit). Then put it back.
+          commands:
+            - kubectl drain worker-1 --ignore-daemonsets
+            - kubectl get pods -o wide
+            - kubectl uncordon worker-1
+      knowledge_check:
+        - id: q-sched
+          kind: single
+          prompt: "FailedScheduling says `2 node(s) were unschedulable`. What's the likely fix?"
+          options: ["Raise the memory limit", "Uncordon the nodes if their maintenance is finished", "Change the image"]
+          answer: [1]
+        - id: q-drain
+          kind: single
+          prompt: Why does `kubectl drain` refuse to evict a bare Pod (one without a controller) unless you add --force?
+          options: ["Bare Pods can't be evicted at all", "Nothing would recreate it, so its work would be lost", "Bare Pods are always on the control plane"]
+          answer: [1]
+
+  - id: service-and-resource-problems
+    title: Service, network and resource problems
+    est_minutes: 14
+    body:
+      summary: Debug traffic that doesn't arrive and Pods that run out of resources.
+      objectives:
+        - Debug a Service from endpoints to Pod labels
+        - Test connectivity from inside the cluster
+        - Use kubectl top and describe node for resource pressure
+      lab_template: svc-selector
+      sections:
+        - type: markdown
+          title: Follow the request
+          content: |
+            When "the service doesn't answer", check each hop:
+
+            1. **DNS**: `kubectl exec client -- nslookup shop` resolves? (Wrong name or namespace?)
+            2. **Service**: `kubectl get svc shop`: right port?
+            3. **Endpoints**: `kubectl get endpoints shop`. **Empty** means the selector matches no **Ready** Pod:
+               compare `kubectl describe svc shop` (Selector) with `kubectl get pods --show-labels`, then check
+               readiness.
+            4. **Target port**: does `targetPort` match the port the container listens on?
+            5. **Policies and Ingress**: NetworkPolicies (module 10), Ingress rules and class (module 9).
+        - type: terminal_exercise
+          id: fix-selector
+          title: "Practice: a Service with no endpoints"
+          instructions: |
+            The `shop` Service answers nothing. Find the hop that's broken and fix `shop-service.yaml`.
+          commands:
+            - kubectl exec client -- wget -qO- -T 2 http://shop
+            - kubectl get endpoints shop
+            - kubectl describe service shop
+            - kubectl get pods --show-labels
+            - kubectl apply -f shop-service.yaml
+          checks:
+            - type: service_endpoints
+              name: shop
+              expected: 2
+            - type: http_get
+              from: client
+              url: http://shop
+              value: Welcome to nginx
+        - type: markdown
+          title: Resource pressure
+          content: |
+            - `kubectl top nodes` and `kubectl top pods --sort-by=memory` show **use**.
+            - `kubectl describe node` shows **Allocated resources** (requests), what the scheduler counts.
+            - A node low on memory evicts Pods: **BestEffort** first, then **Burstable** above their requests
+              (QoS classes, module 7). Evicted Pods show `Evicted` with a reason such as `The node was low on
+              resource: memory`.
+            - Containers over their **memory limit** are OOMKilled; over their **CPU limit** they're throttled.
+      knowledge_check:
+        - id: q-endpoints
+          kind: single
+          prompt: "`kubectl get endpoints api` shows `<none>`, and Pods with the right labels are Running 0/1. Cause?"
+          options: ["The Service has the wrong port", "The Pods aren't Ready, so they're not added as endpoints", "DNS is broken"]
+          answer: [1]
+        - id: q-hops
+          kind: order
+          prompt: Order the checks for "my Service doesn't answer".
+          options: ["DNS resolves the Service name", "Service port is right", "Endpoints are not empty", "targetPort matches the container port"]
+          answer: [0, 1, 2, 3]
+
+  - id: monitoring-architecture
+    title: Metrics and monitoring with Prometheus and Grafana
+    est_minutes: 12
+    body:
+      summary: How production clusters collect, store, alert on and visualise metrics.
+      objectives:
+        - Contrast metrics-server with Prometheus
+        - Describe the Prometheus scrape model and the role of exporters
+        - Pick useful signals and alerts for a service
+      sections:
+        - type: markdown
+          title: Two kinds of metrics pipeline
+          content: |
+            **metrics-server** keeps only the latest CPU and memory numbers. It powers `kubectl top` and the HPA,
+            and nothing else: no history, no custom metrics, no alerts.
+
+            **Prometheus** is the standard for monitoring. It **scrapes** HTTP `/metrics` endpoints every 15–60
+            seconds and stores the time series:
+
+            - Applications expose their own metrics (request counts, latencies, queue depth) with a client
+              library.
+            - **Exporters** expose metrics for things that don't: **node-exporter** (machines),
+              **kube-state-metrics** (Kubernetes objects: desired vs available replicas, Pod phases, restarts),
+              database exporters.
+            - Prometheus discovers targets through the Kubernetes API; with the Prometheus Operator you declare
+              them with `ServiceMonitor` objects.
+            - **Alertmanager** routes alerts (from PromQL rules) to chat, e-mail or paging.
+            - **Grafana** draws dashboards from Prometheus queries.
+
+            The usual install is the `kube-prometheus-stack` Helm chart.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart LR
+              A["app /metrics"] --> P["Prometheus<br/>scrape + store"]
+              N["node-exporter"] --> P
+              K["kube-state-metrics"] --> P
+              P --> G["Grafana dashboards"]
+              P -- "alert rules" --> AM["Alertmanager"] --> O["chat / pager"]
+        - type: markdown
+          title: What to watch
+          content: |
+            For each service, the **RED** signals: **R**ate of requests, **E**rrors, **D**uration (latency
+            percentiles). For each resource, **USE**: **U**tilisation, **S**aturation, **E**rrors. And from
+            kube-state-metrics: replicas available vs desired, restarts, Pods not Ready, Pending Pods.
+
+            Alert on symptoms users feel (error rate, latency, availability), not on every cause. A Pod
+            restarting once is noise; checkout's error rate above 2% for 5 minutes is an alert.
+        - type: callout
+          variant: limitation
+          title: Not simulated
+          content: |
+            The lab has metrics-server (`kubectl top`), events and logs, but no Prometheus or Grafana. The
+            concepts here are what you'll meet when you install `kube-prometheus-stack` on a real cluster.
+      knowledge_check:
+        - id: q-ms
+          kind: single
+          prompt: You need a graph of a Deployment's CPU use over the last week. What do you use?
+          options: ["kubectl top", "Prometheus (with Grafana)", "kubectl get events"]
+          answer: [1]
+        - id: q-exporter
+          kind: match
+          prompt: Which component provides each metric?
+          slots: ["Desired vs available replicas of a Deployment", "Free disk space on a node", "HTTP request latency of your API"]
+          options: ["kube-state-metrics", "node-exporter", "the application's own /metrics"]
+          matches:
+            "Desired vs available replicas of a Deployment": kube-state-metrics
+            "Free disk space on a node": node-exporter
+            "HTTP request latency of your API": "the application's own /metrics"
+
+challenges:
+  - id: incident-checkout
+    title: "Incident: checkout is down"
+    definition:
+      kind: lab
+      summary: Diagnose a broken service using only the terminal and the cluster's own information, then fix it.
+      description: |
+        Pager alert: **checkout is down.** In the **`shop`** namespace, the `checkout` service should answer
+        `wget -qO- http://checkout` from the `client` Pod with a JSON greeting. It doesn't.
+
+        **Task:** find every root cause and fix it, so that both `checkout` replicas are Running and Ready and
+        the request from `client` succeeds. The manifests are in `checkout.yaml`. The application's
+        configuration lives in the `checkout-config` ConfigMap: the app reads `APP_MODE`, which should be
+        `production`.
+      lab_template: incident-checkout
+      passing_score: 70
+      requirements:
+        - type: deployment_healthy
+          name: checkout
+          namespace: shop
+        - type: service_endpoints
+          name: checkout
+          namespace: shop
+          expected: 2
+        - type: http_get
+          from: client
+          namespace: shop
+          url: http://checkout
+          value: hello from kubelab
+      hints:
+        - "Start at the Pods: `kubectl get pods -n shop`, then `describe` one. What does the container status and its events say?"
+        - "Once the Pods start, are they Ready? Check the readiness probe's path against what the app serves (`kubectl describe pod`; the app answers `/`, `/healthz` and `/ready`). Then compare the Service's selector with the Pod labels."
+        - "Recreate the ConfigMap with an `APP_MODE` key (`kubectl delete configmap checkout-config -n shop` and `kubectl create configmap checkout-config -n shop --from-literal=APP_MODE=production`), set the probe path to `/ready` and the Service selector to `app: checkout` in `checkout.yaml`, and apply it."
+      solution_notes: |
+        Three faults: the ConfigMap key is `app_mode` instead of `APP_MODE` (CreateContainerConfigError), the readiness
+        probe checks `/readyz` (404, so Running 0/1), and the Service selects `app: check-out` (no endpoints).
+        ```
+        kubectl delete configmap checkout-config -n shop
+        kubectl create configmap checkout-config -n shop --from-literal=APP_MODE=production
+        # in checkout.yaml: readinessProbe path /ready, Service selector app: checkout
+        kubectl apply -f checkout.yaml
+        kubectl exec client -n shop -- wget -qO- http://checkout
+        ```
+
+  - id: after-maintenance
+    title: "Troubleshoot: after the maintenance window"
+    definition:
+      kind: lab
+      summary: Some replicas have been Pending since last night's node maintenance.
+      description: |
+        Last night `worker-2` got a kernel update. Since then the `web` Deployment runs only some of its 3
+        replicas, and the rest are Pending.
+
+        **Task:** get all 3 `web` replicas running **without** changing the Deployment (keep 3 replicas and
+        their CPU requests) and without deleting other workloads.
+      lab_template: maintenance
+      passing_score: 70
+      requirements:
+        - type: node_schedulable
+          name: worker-2
+        - type: deployment_replicas
+          name: web
+          expected: 3
+        - type: available_replicas
+          name: web
+          expected: 3
+        - type: deployment_healthy
+          name: reserved
+      hints:
+        - "`kubectl describe pod` on a Pending Pod: the FailedScheduling message counts each node and its reason."
+        - "`kubectl get nodes`: does any node say SchedulingDisabled?"
+        - "Maintenance ends with `kubectl uncordon worker-2`."
+      solution_notes: |
+        worker-2 was cordoned for the maintenance and never uncordoned; worker-1 alone has no CPU left.
+        ```
+        kubectl uncordon worker-2
+        ```
+
+  - id: troubleshooting-quiz
+    title: Root causes
+    definition:
+      kind: quiz
+      summary: Go from symptom to the command that reveals the cause.
+      description: |
+        Check that you can pick the next diagnostic step and recognise root causes. You need **80%** to pass.
+      passing_score: 80
+      questions:
+        - id: q-first-command
+          kind: match
+          prompt: Which command reveals the cause fastest?
+          slots: ["Pod in CrashLoopBackOff, current log is empty", "Pod Pending for 10 minutes", "Deployment 0/3, no Pods exist", "Service gets no traffic to Running Pods"]
+          options: ["kubectl logs POD --previous", "kubectl describe pod POD (FailedScheduling)", "kubectl describe replicaset (FailedCreate)", "kubectl get endpoints SVC and compare labels"]
+          matches:
+            "Pod in CrashLoopBackOff, current log is empty": "kubectl logs POD --previous"
+            "Pod Pending for 10 minutes": "kubectl describe pod POD (FailedScheduling)"
+            "Deployment 0/3, no Pods exist": "kubectl describe replicaset (FailedCreate)"
+            "Service gets no traffic to Running Pods": "kubectl get endpoints SVC and compare labels"
+        - id: q-configerror
+          kind: single
+          prompt: A Pod shows CreateContainerConfigError. What's the most likely cause?
+          options: ["The image doesn't exist", "A referenced ConfigMap, Secret or key is missing", "The node is out of memory"]
+          answer: [1]
+        - id: q-imagepull
+          kind: multi
+          prompt: Which can cause ImagePullBackOff? (select all that apply)
+          options: ["A typo in the image name", "A tag that doesn't exist", "A private registry without imagePullSecrets", "A missing environment variable"]
+          answer: [0, 1, 2]
+        - id: q-oom
+          kind: single
+          prompt: A container is restarted with exit code 137 and Last State OOMKilled. The logs end mid-sentence. Fix?
+          options: ["Raise its memory limit or reduce the app's memory use", "Raise its CPU request", "Add a readiness probe"]
+          answer: [0]
+        - id: q-history
+          kind: single
+          prompt: Which tool would show that error rates started climbing at 02:13, right after a deploy?
+          options: ["kubectl top", "Prometheus/Grafana with request metrics", "kubectl describe deployment"]
+          answer: [1]
+      hints:
+        - Events tell you about scheduling and creation; logs tell you about the app.
+        - Empty endpoints mean no Ready Pod matches the selector.
+        - Exit code 137 with OOMKilled means the memory limit.

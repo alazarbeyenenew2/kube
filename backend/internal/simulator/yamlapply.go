@@ -61,9 +61,22 @@ var (
 	sKeyRef   = obj([]string{"name", "key"}, map[string]*schema{"name": sString, "key": sString, "optional": sBool})
 	sNameRef  = obj([]string{"name"}, map[string]*schema{"name": sString, "optional": sBool})
 	sProbe    = obj(nil, map[string]*schema{
-		"httpGet":             obj([]string{"port"}, map[string]*schema{"path": sString, "port": sInt, "scheme": sString}),
+		"httpGet":             obj([]string{"port"}, map[string]*schema{"path": sString, "port": sInt, "scheme": {t: tString, enum: []string{"HTTP"}}, "httpHeaders": sAny}),
 		"tcpSocket":           obj([]string{"port"}, map[string]*schema{"port": sInt}),
+		"exec":                obj([]string{"command"}, map[string]*schema{"command": sStrList}),
 		"initialDelaySeconds": sInt, "periodSeconds": sInt, "timeoutSeconds": sInt, "failureThreshold": sInt, "successThreshold": sInt,
+		"terminationGracePeriodSeconds": sAny,
+	})
+	sSeccomp   = obj([]string{"type"}, map[string]*schema{"type": {t: tString, enum: []string{"RuntimeDefault", "Unconfined", "Localhost"}}, "localhostProfile": sString})
+	sCtrSecCtx = obj(nil, map[string]*schema{
+		"runAsUser": sInt, "runAsGroup": sInt, "runAsNonRoot": sBool, "readOnlyRootFilesystem": sBool,
+		"allowPrivilegeEscalation": sBool, "privileged": sBool, "seccompProfile": sSeccomp,
+		"capabilities": obj(nil, map[string]*schema{"add": sStrList, "drop": sStrList}),
+		"procMount":    sAny, "seLinuxOptions": sAny, "windowsOptions": sAny, "appArmorProfile": sAny,
+	})
+	sPodSecCtx = obj(nil, map[string]*schema{
+		"runAsUser": sInt, "runAsGroup": sInt, "runAsNonRoot": sBool, "fsGroup": sInt, "seccompProfile": sSeccomp,
+		"supplementalGroups": sAny, "fsGroupChangePolicy": sAny, "seLinuxOptions": sAny, "sysctls": sAny, "windowsOptions": sAny, "appArmorProfile": sAny,
 	})
 	sContainer = obj([]string{"name", "image"}, map[string]*schema{
 		"name": sString, "image": sString, "command": sStrList, "args": sStrList,
@@ -74,14 +87,16 @@ var (
 		"envFrom":        list(obj(nil, map[string]*schema{"configMapRef": sNameRef, "secretRef": sNameRef, "prefix": sString})),
 		"resources":      obj(nil, map[string]*schema{"requests": sQuantMap, "limits": sQuantMap}),
 		"volumeMounts":   list(obj([]string{"name", "mountPath"}, map[string]*schema{"name": sString, "mountPath": sString, "readOnly": sBool})),
-		"readinessProbe": sProbe, "livenessProbe": sProbe, "startupProbe": sProbe,
+		"readinessProbe": sProbe, "livenessProbe": sProbe, "startupProbe": sProbe, "securityContext": sCtrSecCtx,
 		"workingDir": sString, "terminationMessagePath": sAny, "terminationMessagePolicy": sAny,
 	})
 	sPodSpec = obj([]string{"containers"}, map[string]*schema{
 		"containers":         list(sContainer),
 		"restartPolicy":      {t: tString, enum: []string{"Always", "OnFailure", "Never"}},
 		"nodeName":           sString,
-		"serviceAccountName": sString, "dnsPolicy": sAny, "schedulerName": sAny, "terminationGracePeriodSeconds": sAny,
+		"serviceAccountName": sString, "automountServiceAccountToken": sBool, "securityContext": sPodSecCtx,
+		"dnsPolicy": sAny, "schedulerName": sAny, "terminationGracePeriodSeconds": sAny, "nodeSelector": sStrMap,
+		"hostNetwork": sBool, "hostPID": sBool, "hostIPC": sBool,
 		"volumes": list(obj([]string{"name"}, map[string]*schema{"name": sString,
 			"configMap":             obj([]string{"name"}, map[string]*schema{"name": sString}),
 			"secret":                obj([]string{"secretName"}, map[string]*schema{"secretName": sString}),
@@ -132,6 +147,18 @@ var (
 	})
 )
 
+var (
+	sIngBackend = obj([]string{"service"}, map[string]*schema{"service": obj([]string{"name", "port"}, map[string]*schema{"name": sString,
+		"port": obj(nil, map[string]*schema{"number": sInt, "name": sString})})})
+	sRules       = list(obj([]string{"verbs"}, map[string]*schema{"apiGroups": sStrList, "resources": sStrList, "verbs": sStrList, "resourceNames": sStrList}))
+	sSubjects    = list(obj([]string{"kind", "name"}, map[string]*schema{"kind": {t: tString, enum: []string{"ServiceAccount", "User", "Group"}}, "name": sString, "namespace": sString, "apiGroup": sString}))
+	sRoleRef     = obj([]string{"apiGroup", "kind", "name"}, map[string]*schema{"apiGroup": sString, "kind": {t: tString, enum: []string{"Role", "ClusterRole"}}, "name": sString})
+	sOptSelector = obj(nil, map[string]*schema{"matchLabels": sStrMap})
+	sPeer        = obj(nil, map[string]*schema{"podSelector": sOptSelector, "namespaceSelector": sOptSelector,
+		"ipBlock": obj([]string{"cidr"}, map[string]*schema{"cidr": sString, "except": sStrList})})
+	sNetPort = obj(nil, map[string]*schema{"protocol": {t: tString, enum: []string{"TCP", "UDP", "SCTP"}}, "port": sInt, "endPort": sInt})
+)
+
 type kindSchema struct {
 	apiVersion string
 	root       *schema
@@ -148,6 +175,40 @@ var kindSchemas = map[string]kindSchema{
 	"StatefulSet":           {"apps/v1", obj([]string{"apiVersion", "kind", "metadata", "spec"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "spec": sStatefulSetSpec, "status": sAny})},
 	"PersistentVolumeClaim": {"v1", obj([]string{"apiVersion", "kind", "metadata", "spec"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "spec": sClaimSpec, "status": sAny})},
 	"PersistentVolume":      {"v1", obj([]string{"apiVersion", "kind", "metadata", "spec"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "spec": sPVSpec, "status": sAny})},
+	"ResourceQuota": {"v1", obj([]string{"apiVersion", "kind", "metadata", "spec"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata,
+		"spec": obj([]string{"hard"}, map[string]*schema{"hard": sStrMap}), "status": sAny})},
+	"LimitRange": {"v1", obj([]string{"apiVersion", "kind", "metadata", "spec"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata,
+		"spec": obj([]string{"limits"}, map[string]*schema{"limits": list(obj([]string{"type"}, map[string]*schema{
+			"type":    {t: tString, enum: []string{"Container", "Pod", "PersistentVolumeClaim"}},
+			"default": sStrMap, "defaultRequest": sStrMap, "min": sStrMap, "max": sStrMap, "maxLimitRequestRatio": sStrMap}))})})},
+	"HorizontalPodAutoscaler": {"autoscaling/v2", obj([]string{"apiVersion", "kind", "metadata", "spec"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "status": sAny,
+		"spec": obj([]string{"scaleTargetRef", "maxReplicas"}, map[string]*schema{
+			"scaleTargetRef": obj([]string{"kind", "name"}, map[string]*schema{"apiVersion": sString, "kind": sString, "name": sString}),
+			"minReplicas":    sInt, "maxReplicas": sInt,
+			"metrics": list(obj([]string{"type"}, map[string]*schema{"type": {t: tString, enum: []string{"Resource"}},
+				"resource": obj([]string{"name", "target"}, map[string]*schema{"name": {t: tString, enum: []string{"cpu", "memory"}},
+					"target": obj([]string{"type"}, map[string]*schema{"type": {t: tString, enum: []string{"Utilization", "AverageValue"}}, "averageUtilization": sInt, "averageValue": sString})})})),
+			"behavior": obj(nil, map[string]*schema{"scaleDown": obj(nil, map[string]*schema{"stabilizationWindowSeconds": sInt})}),
+		})})},
+	"Ingress": {"networking.k8s.io/v1", obj([]string{"apiVersion", "kind", "metadata", "spec"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "status": sAny,
+		"spec": obj(nil, map[string]*schema{"ingressClassName": sString, "defaultBackend": sIngBackend,
+			"tls": list(obj(nil, map[string]*schema{"hosts": sStrList, "secretName": sString})),
+			"rules": list(obj(nil, map[string]*schema{"host": sString, "http": obj([]string{"paths"}, map[string]*schema{
+				"paths": list(obj([]string{"backend"}, map[string]*schema{"path": sString, "pathType": sString, "backend": sIngBackend}))})}))})})},
+	"IngressClass": {"networking.k8s.io/v1", obj([]string{"apiVersion", "kind", "metadata", "spec"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata,
+		"spec": obj([]string{"controller"}, map[string]*schema{"controller": sString})})},
+	"ServiceAccount": {"v1", obj([]string{"apiVersion", "kind", "metadata"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata,
+		"automountServiceAccountToken": sBool, "secrets": sAny, "imagePullSecrets": sAny})},
+	"Role":        {"rbac.authorization.k8s.io/v1", obj([]string{"apiVersion", "kind", "metadata"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "rules": sRules})},
+	"ClusterRole": {"rbac.authorization.k8s.io/v1", obj([]string{"apiVersion", "kind", "metadata"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "rules": sRules})},
+	"RoleBinding": {"rbac.authorization.k8s.io/v1", obj([]string{"apiVersion", "kind", "metadata", "roleRef"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata,
+		"subjects": sSubjects, "roleRef": sRoleRef})},
+	"ClusterRoleBinding": {"rbac.authorization.k8s.io/v1", obj([]string{"apiVersion", "kind", "metadata", "roleRef"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata,
+		"subjects": sSubjects, "roleRef": sRoleRef})},
+	"NetworkPolicy": {"networking.k8s.io/v1", obj([]string{"apiVersion", "kind", "metadata", "spec"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata,
+		"spec": obj([]string{"podSelector"}, map[string]*schema{"podSelector": sOptSelector, "policyTypes": sStrList,
+			"ingress": list(obj(nil, map[string]*schema{"from": list(sPeer), "ports": list(sNetPort)})),
+			"egress":  list(obj(nil, map[string]*schema{"to": list(sPeer), "ports": list(sNetPort)}))})})},
 	"StorageClass": {"storage.k8s.io/v1", obj([]string{"apiVersion", "kind", "metadata", "provisioner"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata,
 		"provisioner": sString, "reclaimPolicy": {t: tString, enum: []string{"Delete", "Retain"}}, "volumeBindingMode": {t: tString, enum: []string{"Immediate", "WaitForFirstConsumer"}},
 		"allowVolumeExpansion": sBool, "parameters": sStrMap, "mountOptions": sAny, "allowedTopologies": sAny})},
@@ -523,6 +584,11 @@ func semanticPodSpec(s *PodSpec, prefix string, extraVolumes ...string) error {
 		if err := checkRequestsWithinLimits(&s.Containers[i]); err != nil {
 			return err
 		}
+		for kind, pr := range map[string]*Probe{"livenessProbe": ct.LivenessProbe, "readinessProbe": ct.ReadinessProbe, "startupProbe": ct.StartupProbe} {
+			if err := validateProbe(pr, fmt.Sprintf("%s.containers[%d].%s", prefix, i, kind)); err != nil {
+				return err
+			}
+		}
 		for _, m := range ct.VolumeMounts {
 			if !vols[m.Name] {
 				return errf("%s.containers[%d].volumeMounts.name: Not found: %q (declare it under spec.volumes)", prefix, i, m.Name)
@@ -578,20 +644,58 @@ func (c *Cluster) applyObject(o ParsedObject, ns, mode string) (string, error) {
 			return "", errf("error: %v", err)
 		}
 	}
+	if !exists {
+		switch res {
+		case "services", "configmaps", "secrets", "deployments", "statefulsets":
+			if err := c.admitCount(ns, res, o.Name); err != nil {
+				return "", err
+			}
+		}
+	}
 	switch o.Kind {
+	case "ResourceQuota":
+		return c.applyQuota(o, ns, ref, exists)
+	case "LimitRange":
+		return c.applyLimitRange(o, ns, ref, exists)
 	case "PersistentVolumeClaim":
 		return c.applyPVC(o, ns, ref, exists)
 	case "PersistentVolume":
 		return c.applyPV(o, ref, exists)
 	case "StorageClass":
 		return c.applyStorageClass(o, ref, exists)
+	case "HorizontalPodAutoscaler":
+		return c.applyHPA(o, ns, ref, exists)
+	case "Ingress":
+		return c.applyIngress(o, ns, ref, exists)
+	case "IngressClass":
+		return c.applyIngressClass(o, ref, exists)
+	case "NetworkPolicy":
+		return c.applyNetworkPolicy(o, ns, ref, exists)
+	case "ServiceAccount", "Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding":
+		return c.applyRBAC(o, ns, ref, exists)
 	case "StatefulSet":
 		return c.applyStatefulSet(o, ns, ref, exists)
 	case "Namespace":
-		if exists {
-			return ref + " unchanged", nil
+		var ny struct {
+			Metadata ObjectMeta `yaml:"metadata"`
 		}
-		c.Namespaces[o.Name] = &Namespace{Metadata: c.newMeta("", o.Name)}
+		if err := o.node.Decode(&ny); err != nil {
+			return "", errf("error: %v", err)
+		}
+		if err := validateLabels(ny.Metadata.Labels); err != nil {
+			return "", err
+		}
+		if exists {
+			n := c.Namespaces[o.Name]
+			if reflect.DeepEqual(n.Metadata.Labels, ny.Metadata.Labels) || len(ny.Metadata.Labels) == 0 && len(n.Metadata.Labels) == 0 {
+				return ref + " unchanged", nil
+			}
+			n.Metadata.Labels = ny.Metadata.Labels
+			return ref + " configured", nil
+		}
+		n := &Namespace{Metadata: c.newMeta("", o.Name)}
+		n.Metadata.Labels = ny.Metadata.Labels
+		c.Namespaces[o.Name] = n
 		return ref + " created", nil
 	case "Pod":
 		var py podYAML
@@ -640,6 +744,9 @@ func (c *Cluster) applyObject(o ParsedObject, ns, mode string) (string, error) {
 		p := &Pod{Metadata: c.newMeta(ns, o.Name), Spec: py.Spec}
 		p.Metadata.Labels, p.Metadata.Annotations = py.Metadata.Labels, py.Metadata.Annotations
 		p.Spec.NodeName = ""
+		if err := c.admitPod(p); err != nil {
+			return "", errf("Error from server (Forbidden): %v", err)
+		}
 		c.initPodStatus(p)
 		c.Pods[key(ns, o.Name)] = p
 		return ref + " created", nil
@@ -664,6 +771,10 @@ func (c *Cluster) applyObject(o ParsedObject, ns, mode string) (string, error) {
 		replicas := 1
 		if dy.Spec.Replicas != nil {
 			replicas = *dy.Spec.Replicas
+		} else if d := c.Deployment(ns, o.Name); exists && d != nil {
+			// Without spec.replicas, apply leaves the current count alone
+			// (it may be managed by kubectl scale or an autoscaler).
+			replicas = d.Spec.Replicas
 		}
 		if replicas < 0 || replicas > 20 {
 			return "", errf("The Deployment %q is invalid: spec.replicas: the simulator supports 0 to 20 replicas", o.Name)

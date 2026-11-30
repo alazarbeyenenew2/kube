@@ -2,9 +2,7 @@ package simulator
 
 import (
 	"fmt"
-	"net/url"
 	"path"
-	"strconv"
 	"strings"
 )
 
@@ -230,16 +228,7 @@ func (c *Cluster) execProgram(p *Pod, idx int, env map[string]string, prog strin
 	case "sleep", "true", "sync":
 		return "", nil
 	case "curl", "wget":
-		u := ""
-		for _, s := range args {
-			if !strings.HasPrefix(s, "-") {
-				u = s
-			}
-		}
-		if u == "" {
-			return "", errf("%s: no URL specified", prog)
-		}
-		return c.execHTTP(p, prog, u)
+		return c.execHTTP(p, prog, args)
 	case "nslookup", "dig", "host":
 		if len(args) == 0 {
 			return "", errf("%s: missing host name", prog)
@@ -247,10 +236,41 @@ func (c *Cluster) execProgram(p *Pod, idx int, env map[string]string, prog strin
 		return c.execLookup(p, args[len(args)-1])
 	case "ps":
 		return fmt.Sprintf("PID   USER     COMMAND\n    1 root     %s\n   %d root     ps", processName(ctr), 7+podRestarts(p)), nil
-	case "date", "whoami", "id", "pwd", "uname":
-		return map[string]string{"date": c.now().UTC().Format("Mon Jan  2 15:04:05 UTC 2006"), "whoami": "root", "id": "uid=0(root) gid=0(root) groups=0(root)", "pwd": "/", "uname": "Linux"}[prog], nil
+	case "whoami", "id":
+		info, _ := LookupImage(ctr.Image)
+		uid := containerUID(p, ctr, info)
+		gid := uid
+		if ctr.SecurityContext != nil && ctr.SecurityContext.RunAsGroup != nil {
+			gid = *ctr.SecurityContext.RunAsGroup
+		} else if p.Spec.SecurityContext != nil && p.Spec.SecurityContext.RunAsGroup != nil {
+			gid = *p.Spec.SecurityContext.RunAsGroup
+		}
+		name := map[int64]string{0: "root", 101: "nginx", 999: "redis", 1001: "app", 65532: "nonroot"}[uid]
+		if prog == "whoami" {
+			if name == "" {
+				return "", errf("whoami: unknown uid %d\ncommand terminated with exit code 1", uid)
+			}
+			return name, nil
+		}
+		user := fmt.Sprint(uid)
+		if name != "" {
+			user += "(" + name + ")"
+		}
+		groups := fmt.Sprint(gid)
+		if p.Spec.SecurityContext != nil && p.Spec.SecurityContext.FSGroup != nil {
+			groups += fmt.Sprintf(",%d", *p.Spec.SecurityContext.FSGroup)
+		}
+		return fmt.Sprintf("uid=%s gid=%d groups=%s", user, gid, groups), nil
+	case "date", "pwd", "uname":
+		return map[string]string{"date": c.now().UTC().Format("Mon Jan _2 15:04:05 UTC 2006"), "pwd": "/", "uname": "Linux"}[prog], nil
+	case "kubectl":
+		repo, _ := ParseImage(ctr.Image)
+		if repo != "bitnami/kubectl" {
+			return "", errf("OCI runtime exec failed: exec: \"kubectl\": executable file not found in $PATH (use an image that ships kubectl, such as bitnami/kubectl)")
+		}
+		return c.kubectlInPod(p, args)
 	}
-	return "", errf("OCI runtime exec failed: exec: %q: executable file not found in $PATH\n(simulated commands: env, printenv, hostname, ls, cat, echo, touch, mkdir, rm, df, curl, wget, nslookup, ps; use sh -c \"...\" for > redirection and &&)", prog)
+	return "", errf("OCI runtime exec failed: exec: %q: executable file not found in $PATH\n(simulated commands: env, printenv, hostname, id, whoami, ls, cat, echo, touch, mkdir, rm, df, curl, wget, nslookup, ps, and kubectl in images that ship it; use sh -c \"...\" for > redirection and &&)", prog)
 }
 
 func processName(ctr *Container) string {
@@ -338,6 +358,19 @@ func (c *Cluster) execCat(p *Pod, idx int, file string) (string, error) {
 	if v, ok := c.visibleFiles(p, idx)[file]; ok {
 		return v, nil
 	}
+	if strings.HasPrefix(file, saTokenDir+"/") {
+		if !c.automountToken(p) {
+			return "", errf("cat: %s: No such file or directory\ncommand terminated with exit code 1", file)
+		}
+		switch path.Base(file) {
+		case "token":
+			return fakeToken(p.Metadata.Namespace, orDefault(p.Spec.ServiceAccountName, "default")), nil
+		case "namespace":
+			return p.Metadata.Namespace, nil
+		case "ca.crt":
+			return "-----BEGIN CERTIFICATE-----\n(kubelab cluster CA)\n-----END CERTIFICATE-----", nil
+		}
+	}
 	switch file {
 	case "/etc/hostname":
 		return p.Metadata.Name, nil
@@ -403,6 +436,9 @@ func (c *Cluster) resolvePodDNS(fromNS string, parts []string) *Pod {
 }
 
 func (c *Cluster) execLookup(p *Pod, host string) (string, error) {
+	if !c.dnsAllowed(p) {
+		return ";; connection timed out; no servers could be reached", errf("command terminated with exit code 1")
+	}
 	s, target := c.resolve(p.Metadata.Namespace, host)
 	header := "Server:\t\t10.96.0.10\nAddress:\t10.96.0.10#53\n\n"
 	nx := func() (string, error) {
@@ -435,87 +471,35 @@ func (c *Cluster) execLookup(p *Pod, host string) (string, error) {
 	return header + fmt.Sprintf("Name:\t%s\nAddress: %s", fqdn, s.Spec.ClusterIP), nil
 }
 
-func (c *Cluster) execHTTP(from *Pod, prog, raw string) (string, error) {
-	if !strings.Contains(raw, "://") {
-		raw = "http://" + raw
+const saTokenDir = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+// automountToken reports whether the ServiceAccount token is mounted.
+func (c *Cluster) automountToken(p *Pod) bool {
+	if p.Spec.AutomountServiceAccountToken != nil {
+		return *p.Spec.AutomountServiceAccountToken
 	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "", errf("%s: (3) URL using bad/illegal format", prog)
+	if sa := c.ServiceAccount(p.Metadata.Namespace, orDefault(p.Spec.ServiceAccountName, "default")); sa != nil && sa.AutomountServiceAccountToken != nil {
+		return *sa.AutomountServiceAccountToken
 	}
-	host := u.Hostname()
-	port := 80
-	if u.Port() != "" {
-		port, _ = strconv.Atoi(u.Port())
-	}
-	fail := func(code int, msg string) (string, error) {
-		if prog == "wget" {
-			return "", errf("wget: %s\ncommand terminated with exit code 1", msg)
-		}
-		return "", errf("curl: (%d) %s\ncommand terminated with exit code %d", code, msg, code)
-	}
-	if host == "localhost" || host == "127.0.0.1" {
-		return c.respond(from, &from.Spec.Containers[0], port, u.Path, fail)
-	}
-	svc, pod := c.resolve(from.Metadata.Namespace, host)
-	if svc == nil && pod == nil {
-		return fail(6, fmt.Sprintf("Could not resolve host: %s", host))
-	}
-	if pod != nil {
-		if !pod.Status.Ready && pod.Status.Phase != "Running" {
-			return fail(7, fmt.Sprintf("Failed to connect to %s port %d: Connection refused", host, port))
-		}
-		return c.respond(pod, &pod.Spec.Containers[0], port, u.Path, fail)
-	}
-	if svc.Spec.ClusterIP == "None" {
-		// Headless: DNS returned a Pod IP, so the client connects straight to the Pod.
-		eps := c.Endpoints(svc)
-		if len(eps) == 0 {
-			return fail(6, fmt.Sprintf("Could not resolve host: %s (headless Service %q has no ready Pods)", host, svc.Metadata.Name))
-		}
-		target := c.Pod(svc.Metadata.Namespace, eps[int(c.Tick)%len(eps)].PodName)
-		return c.respond(target, &target.Spec.Containers[0], port, u.Path, fail)
-	}
-	var sp *ServicePort
-	for i := range svc.Spec.Ports {
-		if svc.Spec.Ports[i].Port == port {
-			sp = &svc.Spec.Ports[i]
-		}
-	}
-	if sp == nil {
-		return fail(28, fmt.Sprintf("Failed to connect to %s port %d after 10001 ms: Timeout was reached (the Service does not expose port %d)", host, port, port))
-	}
-	eps := c.Endpoints(svc)
-	if len(eps) == 0 {
-		return fail(7, fmt.Sprintf("Failed to connect to %s port %d after 2 ms: Couldn't connect to server (Service %q has no ready endpoints)", host, port, svc.Metadata.Name))
-	}
-	// Deterministic round-robin load balancing across endpoints.
-	ep := eps[int(c.Tick)%len(eps)]
-	target := c.Pod(svc.Metadata.Namespace, ep.PodName)
-	return c.respond(target, &target.Spec.Containers[0], orInt(sp.TargetPort, sp.Port), u.Path, fail)
+	return true
 }
 
-func (c *Cluster) respond(p *Pod, ctr *Container, port int, reqPath string, fail func(int, string) (string, error)) (string, error) {
-	info, _ := LookupImage(ctr.Image)
-	if info == nil || info.DefaultPort != port {
-		return fail(7, fmt.Sprintf("Failed to connect to %s port %d: Connection refused (nothing in pod %s listens on port %d)", p.Status.PodIP, port, p.Metadata.Name, port))
+// kubectlInPod runs kubectl inside a Pod: it talks to the API server with
+// the Pod's ServiceAccount token and defaults to the Pod's namespace.
+func (c *Cluster) kubectlInPod(p *Pod, args []string) (string, error) {
+	u := saUser(p.Metadata.Namespace, orDefault(p.Spec.ServiceAccountName, "default"))
+	if !c.automountToken(p) {
+		u = UserInfo{Name: "system:anonymous", Groups: []string{"system:unauthenticated"}}
 	}
-	if reqPath == "" {
-		reqPath = "/"
+	if len(args) > 0 && (args[0] == "exec" || args[0] == "helm") {
+		return "", errf("error: nested kubectl exec is not supported in the simulator")
 	}
-	switch info.Repo {
-	case "nginx":
-		if reqPath != "/" && reqPath != "/index.html" {
-			return "<html>\n<head><title>404 Not Found</title></head>\n<body><center><h1>404 Not Found</h1></center></body>\n</html>", nil
-		}
-		return fmt.Sprintf("<!DOCTYPE html>\n<html>\n<head><title>Welcome to nginx!</title></head>\n<body>\n<h1>Welcome to nginx!</h1>\n<p>If you see this page, the nginx web server is successfully installed and working.</p>\n</body>\n</html>\n<!-- served by pod %s (%s) -->", p.Metadata.Name, p.Status.PodIP), nil
-	case "httpd":
-		return fmt.Sprintf("<html><body><h1>It works!</h1></body></html>\n<!-- served by pod %s -->", p.Metadata.Name), nil
-	case "kubelab/hello-api":
-		env, _ := c.containerEnv(p, ctr)
-		return fmt.Sprintf("{\"message\":\"hello from kubelab\",\"pod\":%q,\"mode\":%q,\"path\":%q}", p.Metadata.Name, env["APP_MODE"], reqPath), nil
-	case "kubelab/web-frontend":
-		return fmt.Sprintf("<!doctype html><title>Kubelab Shop</title><h1>Kubelab Shop</h1><!-- pod %s -->", p.Metadata.Name), nil
+	saved := c.CurrentNamespace
+	c.CurrentNamespace = p.Metadata.Namespace
+	defer func() { c.CurrentNamespace = saved }()
+	out, err := c.kubectlAs(args, &u)
+	if err != nil {
+		return out, errf("%s\ncommand terminated with exit code 1", err.Error())
 	}
-	return fail(52, "Empty reply from server (this is not an HTTP service)")
+	return out, nil
 }

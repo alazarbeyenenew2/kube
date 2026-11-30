@@ -155,7 +155,7 @@ cd frontend && npm run e2e
 
 - **Simulator** (`internal/simulator`): replicas, scale-down, self-healing, selectors, pull errors, YAML errors, reset determinism, shell refusal,
   dynamic provisioning, claim protection and reclaim policies, data lifetimes (container layer vs emptyDir vs PVC), StatefulSet ordering,
-  rolling updates and per-Pod DNS, …
+  rolling updates and per-Pod DNS, LimitRange defaults and bounds, quota admission and FailedCreate recovery, OOM kills and `kubectl top`, …
 - **Challenges** (`internal/challenge`): validation is on cluster state, never terminal output; quiz grading.
 - **Unlock rules** (`internal/progress`): sequential lessons, challenges after lessons, failed attempts never unlock the next module, coming-soon modules never block.
 - **Seed content** (`internal/content`): every guided exercise and every challenge is solved by a reference solution in a fresh lab, and none passes in its initial state.
@@ -185,17 +185,29 @@ frontend/
 
 ## Content
 
-The course seeds **Modules 0–6 in full** (21 lessons, 14 challenges: quizzes, build-it labs and troubleshooting
-labs) and **Modules 7–13 as "coming soon"** with planned topics shown on the roadmap. The full course is seeded
+The course seeds all **14 modules (0–13)** in full: 52 lessons and 38 challenges (quizzes, build-it labs,
+troubleshooting labs and a capstone that deploys a seven-component microservices system). The full course is seeded
 into an empty database. On later starts, a module the database still holds as an empty "coming soon" placeholder
-is filled in when a new release ships it (that is how Module 6 reaches existing installs); modules an admin has
+is filled in when a new release ships it (that is how Modules 6–13 reach existing installs); modules an admin has
 added content to, marked available or deleted are never touched, so admin edits survive restarts. Admins can create, edit (JSON with live validation), preview,
 publish/unpublish, reorder and delete content at `/admin`; every change is written to the audit log.
 
 ## Known limitations
 
-- The simulator supports the documented `kubectl` subset (type `help` in any terminal). RBAC, Ingress, ResourceQuotas,
-  HPA and Helm are not simulated yet, which is why Modules 7–13 are "coming soon".
+- The simulator supports the documented `kubectl` subset plus a `helm` subset (type `help` in any terminal). One
+  command advances logical time by about 10 seconds, so probe timings, HPA decisions and rollouts are reproducible; the
+  HPA's scale-down window is shortened to about three commands, and load comes only from `kubelab/load-generator` Pods.
+- `curl` typed directly in the terminal plays the learner's own machine: it reaches node IPs (NodePorts), LoadBalancer
+  IPs and `*.example.com`/`*.kubelab.test`, which the lab's DNS points at the ingress-nginx controller. TLS uses demo
+  certificates whose `kubelab-cert` marker stands in for real X.509 data.
+- RBAC, Pod Security (`enforce` only; `warn`/`audit` labels are accepted but silent) and NetworkPolicies
+  (podSelector, namespaceSelector, ipBlock, ports; no named ports or `endPort`) are enforced. The Gateway API and
+  Prometheus/Grafana are taught but not simulated.
+- Helm charts come from two built-in repositories (`kubelab`, `ingress-nginx`); `helm create/package/pull` and OCI
+  charts are not available.
+- Resource usage is modelled per image (nginx about 12Mi, `kubelab/report-worker` about 300Mi and 250m CPU): `kubectl top`
+  reports those figures (CPU capped at the limit, as throttling would), and a memory limit below an image's usage gets the
+  container OOMKilled. ResourceQuota scopes and scope selectors are not supported.
 - Storage behaves like a local cluster (kind/k3s): the default `standard` StorageClass uses the local-path provisioner
   with `WaitForFirstConsumer`, so volumes are node-local, pinned to the node of their first Pod, and only
   ReadWriteOnce/ReadWriteOncePod can be provisioned. Files written with `kubectl exec` (`sh -c "echo … > file"`,
