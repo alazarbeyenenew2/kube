@@ -8,7 +8,8 @@ const path = [
   ['Deployments', 'Replicas, self-healing, rolling updates and rollbacks'],
   ['Services & networking', 'Stable names, selectors, DNS and port debugging'],
   ['Configuration & Secrets', 'ConfigMaps, Secrets and config troubleshooting'],
-  ['…and on to production', 'Storage, RBAC, Ingress, Helm, observability and a capstone'],
+  ['Storage & StatefulSets', 'Volumes, PersistentVolumeClaims, StorageClasses and stateful workloads'],
+  ['…and on to production', 'RBAC, Ingress, Helm, observability and a capstone'],
 ]
 
 const demo = [

@@ -1,23 +1,30 @@
 package simulator
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // View is the read-only snapshot the Cluster Explorer renders. Secret values
 // are never included — only key names.
 type View struct {
-	Tick        int64            `json:"tick"`
-	Namespace   string           `json:"namespace"`
-	Settled     bool             `json:"settled"`
-	Namespaces  []string         `json:"namespaces"`
-	Nodes       []NodeView       `json:"nodes"`
-	Pods        []PodView        `json:"pods"`
-	Deployments []DeploymentView `json:"deployments"`
-	ReplicaSets []ReplicaSetView `json:"replicaSets"`
-	Services    []ServiceView    `json:"services"`
-	ConfigMaps  []DataView       `json:"configMaps"`
-	Secrets     []DataView       `json:"secrets"`
-	Events      []Event          `json:"events"`
-	Files       []string         `json:"files"`
+	Tick           int64              `json:"tick"`
+	Namespace      string             `json:"namespace"`
+	Settled        bool               `json:"settled"`
+	Namespaces     []string           `json:"namespaces"`
+	Nodes          []NodeView         `json:"nodes"`
+	Pods           []PodView          `json:"pods"`
+	Deployments    []DeploymentView   `json:"deployments"`
+	ReplicaSets    []ReplicaSetView   `json:"replicaSets"`
+	Services       []ServiceView      `json:"services"`
+	ConfigMaps     []DataView         `json:"configMaps"`
+	Secrets        []DataView         `json:"secrets"`
+	StatefulSets   []StatefulSetView  `json:"statefulSets"`
+	Claims         []ClaimView        `json:"persistentVolumeClaims"`
+	Volumes        []VolumeView       `json:"persistentVolumes"`
+	StorageClasses []StorageClassView `json:"storageClasses"`
+	Events         []Event            `json:"events"`
+	Files          []string           `json:"files"`
 }
 
 type NodeView struct {
@@ -47,6 +54,53 @@ type PodView struct {
 	Deployment string            `json:"deployment"`
 	Images     []string          `json:"images"`
 	Message    string            `json:"message,omitempty"`
+	Claims     []string          `json:"claims,omitempty"`
+}
+
+type StatefulSetView struct {
+	Name        string            `json:"name"`
+	Namespace   string            `json:"namespace"`
+	Replicas    int               `json:"replicas"`
+	Ready       int               `json:"ready"`
+	Updated     int               `json:"updated"`
+	ServiceName string            `json:"serviceName"`
+	Images      []string          `json:"images"`
+	Selector    map[string]string `json:"selector"`
+	Claims      []string          `json:"claimTemplates"`
+	Progressing bool              `json:"progressing"`
+	Stuck       bool              `json:"stuck"`
+}
+
+type ClaimView struct {
+	Name         string   `json:"name"`
+	Namespace    string   `json:"namespace"`
+	Status       string   `json:"status"`
+	Volume       string   `json:"volume"`
+	Request      string   `json:"request"`
+	Capacity     string   `json:"capacity"`
+	AccessModes  string   `json:"accessModes"`
+	StorageClass string   `json:"storageClass"`
+	UsedBy       []string `json:"usedBy"`
+}
+
+type VolumeView struct {
+	Name          string `json:"name"`
+	Capacity      string `json:"capacity"`
+	AccessModes   string `json:"accessModes"`
+	ReclaimPolicy string `json:"reclaimPolicy"`
+	Status        string `json:"status"`
+	Claim         string `json:"claim"`
+	StorageClass  string `json:"storageClass"`
+	Node          string `json:"node"`
+	Files         int    `json:"files"`
+}
+
+type StorageClassView struct {
+	Name              string `json:"name"`
+	Provisioner       string `json:"provisioner"`
+	Default           bool   `json:"default"`
+	ReclaimPolicy     string `json:"reclaimPolicy"`
+	VolumeBindingMode string `json:"volumeBindingMode"`
 }
 
 type DeploymentView struct {
@@ -129,6 +183,7 @@ func (c *Cluster) View() View {
 				pv.Message = cs.Message
 			}
 		}
+		pv.Claims = podClaims(p)
 		v.Pods = append(v.Pods, pv)
 	}
 	for _, d := range c.DeploymentsIn("") {
@@ -146,6 +201,40 @@ func (c *Cluster) View() View {
 	}
 	for _, s := range c.SecretsIn("") {
 		v.Secrets = append(v.Secrets, DataView{s.Metadata.Name, s.Metadata.Namespace, sortedKeys(s.Data)})
+	}
+	for _, s := range c.StatefulSetsIn("") {
+		_, imgs := containerSummary(s.Spec.Template.Spec)
+		sv := StatefulSetView{Name: s.Metadata.Name, Namespace: s.Metadata.Namespace, Replicas: s.Spec.Replicas, Ready: s.Status.ReadyReplicas,
+			Updated: s.Status.UpdatedReplicas, ServiceName: s.Spec.ServiceName, Images: splitComma(imgs), Selector: s.Spec.Selector.MatchLabels,
+			Progressing: c.statefulSetProgressing(s), Stuck: c.statefulSetStuck(s)}
+		for _, t := range s.Spec.VolumeClaimTemplates {
+			sv.Claims = append(sv.Claims, t.Name)
+		}
+		v.StatefulSets = append(v.StatefulSets, sv)
+	}
+	for _, pvc := range c.PVCsIn("") {
+		cv := ClaimView{Name: pvc.Metadata.Name, Namespace: pvc.Metadata.Namespace, Status: c.claimStatus(pvc), Volume: pvc.Spec.VolumeName,
+			Request: pvc.Spec.Request, Capacity: pvc.Status.Capacity, AccessModes: shortModes(pvc.Spec.AccessModes), StorageClass: pvc.className(), UsedBy: []string{}}
+		for _, p := range c.ClaimUsers(pvc) {
+			cv.UsedBy = append(cv.UsedBy, p.Metadata.Name)
+		}
+		v.Claims = append(v.Claims, cv)
+	}
+	for _, pv := range c.PVList() {
+		vv := VolumeView{Name: pv.Metadata.Name, Capacity: pv.Spec.Capacity, AccessModes: shortModes(pv.Spec.AccessModes), ReclaimPolicy: pv.Spec.ReclaimPolicy,
+			Status: pvStatus(pv), StorageClass: pv.Spec.StorageClassName, Node: pv.Spec.Node}
+		if r := pv.Spec.ClaimRef; r != nil {
+			vv.Claim = r.Namespace + "/" + r.Name
+		}
+		for k := range pv.Data {
+			if !strings.HasSuffix(k, "/") {
+				vv.Files++
+			}
+		}
+		v.Volumes = append(v.Volumes, vv)
+	}
+	for _, sc := range c.StorageClassList() {
+		v.StorageClasses = append(v.StorageClasses, StorageClassView{sc.Metadata.Name, sc.Provisioner, sc.IsDefault(), sc.ReclaimPolicy, sc.VolumeBindingMode})
 	}
 	evs := c.Events
 	if len(evs) > 60 {

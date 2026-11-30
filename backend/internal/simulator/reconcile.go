@@ -46,6 +46,11 @@ func (c *Cluster) IsSettled() bool {
 			return false
 		}
 	}
+	for _, s := range c.StatefulSets {
+		if c.statefulSetProgressing(s) && !c.statefulSetStuck(s) {
+			return false
+		}
+	}
 	return true
 }
 
@@ -63,6 +68,14 @@ func (c *Cluster) Reconcile() {
 			if c.reconcileReplicaSet(rs) {
 				changed = true
 			}
+		}
+		for _, s := range c.StatefulSetsIn("") {
+			if c.reconcileStatefulSet(s) {
+				changed = true
+			}
+		}
+		if c.reconcileStorage() {
+			changed = true
 		}
 		for _, p := range c.PodsIn("") {
 			c.reconcilePod(p)
@@ -377,11 +390,28 @@ func (c *Cluster) nodeUsage(n *Node) (cpu, mem, pods int) {
 
 func (c *Cluster) schedule(p *Pod) {
 	reqCPU, reqMem := podRequests(p)
+	unschedulable := func(msg string) {
+		p.Status.Phase = "Pending"
+		p.Status.Reason = "Unschedulable"
+		for i := range p.Status.ContainerStatuses {
+			p.Status.ContainerStatuses[i].Reason = "Pending"
+		}
+		c.event(p.Metadata.Namespace, "Warning", "FailedScheduling", "Pod", p.Metadata.Name, msg)
+	}
+	onlyNode, volReason := c.volumeScheduling(p)
+	if volReason != "" {
+		unschedulable(fmt.Sprintf("0/%d nodes are available: %s. preemption: 0/%d nodes are available: %d Preemption is not helpful for scheduling.", len(c.Nodes), volReason, len(c.Nodes), len(c.Nodes)))
+		return
+	}
 	var best *Node
 	bestPods := 1 << 30
-	insufficientCPU, insufficientMem := 0, 0
+	insufficientCPU, insufficientMem, volumeConflict := 0, 0, 0
 	for _, n := range c.Nodes {
 		if !n.Schedulable || !n.Ready {
+			continue
+		}
+		if onlyNode != "" && n.Name != onlyNode {
+			volumeConflict++
 			continue
 		}
 		cpu, mem, pods := c.nodeUsage(n)
@@ -405,16 +435,14 @@ func (c *Cluster) schedule(p *Pod) {
 		if insufficientMem > 0 {
 			parts = append(parts, fmt.Sprintf("%d Insufficient memory", insufficientMem))
 		}
-		msg := fmt.Sprintf("0/%d nodes are available: %s.", len(c.Nodes), strings.Join(parts, ", "))
-		p.Status.Phase = "Pending"
-		p.Status.Reason = "Unschedulable"
-		for i := range p.Status.ContainerStatuses {
-			p.Status.ContainerStatuses[i].Reason = "Pending"
+		if volumeConflict > 0 {
+			parts = append(parts, fmt.Sprintf("%d node(s) had volume node affinity conflict", volumeConflict))
 		}
-		c.event(p.Metadata.Namespace, "Warning", "FailedScheduling", "Pod", p.Metadata.Name, msg)
+		unschedulable(fmt.Sprintf("0/%d nodes are available: %s.", len(c.Nodes), strings.Join(parts, ", ")))
 		return
 	}
 	p.Spec.NodeName = best.Name
+	c.pinVolumes(p)
 	p.Status.Reason = ""
 	best.NextIP++
 	idx := 0
@@ -720,6 +748,9 @@ func (c *Cluster) updateStatuses() {
 		}
 		d.Status = st
 	}
+	for _, s := range c.StatefulSets {
+		c.updateStatefulSetStatus(s)
+	}
 }
 
 func (c *Cluster) rolloutInProgress(d *Deployment) bool {
@@ -745,17 +776,8 @@ func (c *Cluster) rolloutStuck(d *Deployment) bool {
 		return false
 	}
 	for _, p := range c.ownedPods(cur.Metadata.UID) {
-		if p.Status.Reason == "Unschedulable" || p.Status.Reason == "ProbeFailing" {
+		if podStuck(p) {
 			return true
-		}
-		for _, cs := range p.Status.ContainerStatuses {
-			switch cs.Reason {
-			case "ImagePullBackOff", "CrashLoopBackOff", "CreateContainerConfigError", "Error":
-				return true
-			}
-			if cs.Reason == "ContainerCreating" && cs.Message != "" {
-				return true // FailedMount
-			}
 		}
 	}
 	return false

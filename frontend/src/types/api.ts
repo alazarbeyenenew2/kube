@@ -184,6 +184,53 @@ export interface PodView {
   deployment: string
   images: string[]
   message?: string
+  claims?: string[]
+}
+
+export interface StatefulSetView {
+  name: string
+  namespace: string
+  replicas: number
+  ready: number
+  updated: number
+  serviceName: string
+  images: string[]
+  selector: Record<string, string> | null
+  claimTemplates: string[] | null
+  progressing: boolean
+  stuck: boolean
+}
+
+export interface ClaimView {
+  name: string
+  namespace: string
+  status: string
+  volume: string
+  request: string
+  capacity: string
+  accessModes: string
+  storageClass: string
+  usedBy: string[]
+}
+
+export interface VolumeView {
+  name: string
+  capacity: string
+  accessModes: string
+  reclaimPolicy: string
+  status: string
+  claim: string
+  storageClass: string
+  node: string
+  files: number
+}
+
+export interface StorageClassView {
+  name: string
+  provisioner: string
+  default: boolean
+  reclaimPolicy: string
+  volumeBindingMode: string
 }
 
 export interface DeploymentView {
@@ -267,6 +314,10 @@ export interface ClusterView {
   services: ServiceView[]
   configMaps: DataView[]
   secrets: DataView[]
+  statefulSets?: StatefulSetView[] | null
+  persistentVolumeClaims?: ClaimView[] | null
+  persistentVolumes?: VolumeView[] | null
+  storageClasses?: StorageClassView[] | null
   events: SimEvent[]
   files: string[]
 }

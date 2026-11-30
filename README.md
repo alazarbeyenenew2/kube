@@ -153,11 +153,14 @@ cd frontend && npm test && npm run typecheck
 cd frontend && npm run e2e
 ```
 
-- **Simulator** (`internal/simulator`): replicas, scale-down, self-healing, selectors, pull errors, YAML errors, reset determinism, shell refusal, …
+- **Simulator** (`internal/simulator`): replicas, scale-down, self-healing, selectors, pull errors, YAML errors, reset determinism, shell refusal,
+  dynamic provisioning, claim protection and reclaim policies, data lifetimes (container layer vs emptyDir vs PVC), StatefulSet ordering,
+  rolling updates and per-Pod DNS, …
 - **Challenges** (`internal/challenge`): validation is on cluster state, never terminal output; quiz grading.
 - **Unlock rules** (`internal/progress`): sequential lessons, challenges after lessons, failed attempts never unlock the next module, coming-soon modules never block.
 - **Seed content** (`internal/content`): every guided exercise and every challenge is solved by a reference solution in a fresh lab, and none passes in its initial state.
-- **API integration** (`internal/api`, needs Postgres): the whole learner journey, CSRF guard, lab ownership, admin publish flow and audit.
+- **API integration** (`internal/api`, needs Postgres): the whole learner journey, CSRF guard, lab ownership, admin publish flow and audit,
+  and the seed upgrade that fills placeholder modules in an existing database.
 - **Frontend** (Vitest): terminal completion/history, quiz inputs.
 - **End-to-end** (Playwright, needs a running app + admin credentials): register → first lesson in the UI → Pod challenge in the real terminal → pass → refresh → progress saved and next item unlocked. If Playwright's own browser isn't installed, point `PLAYWRIGHT_CHROMIUM_PATH` at a local Chromium.
 
@@ -182,15 +185,21 @@ frontend/
 
 ## Content
 
-The course seeds **Modules 0–5 in full** (14 lessons, 10 challenges: quizzes, build-it labs and troubleshooting
-labs) and **Modules 6–13 as "coming soon"** with planned topics shown on the roadmap. Seeding only runs on an
-empty database, so admin edits survive restarts. Admins can create, edit (JSON with live validation), preview,
+The course seeds **Modules 0–6 in full** (21 lessons, 14 challenges: quizzes, build-it labs and troubleshooting
+labs) and **Modules 7–13 as "coming soon"** with planned topics shown on the roadmap. The full course is seeded
+into an empty database. On later starts, a module the database still holds as an empty "coming soon" placeholder
+is filled in when a new release ships it (that is how Module 6 reaches existing installs); modules an admin has
+added content to, marked available or deleted are never touched, so admin edits survive restarts. Admins can create, edit (JSON with live validation), preview,
 publish/unpublish, reorder and delete content at `/admin`; every change is written to the audit log.
 
 ## Known limitations
 
-- The simulator supports the documented `kubectl` subset (type `help` in any terminal). Storage, RBAC, Ingress,
-  probes/HPA and Helm are not simulated yet, which is why Modules 6–13 are "coming soon".
+- The simulator supports the documented `kubectl` subset (type `help` in any terminal). RBAC, Ingress, ResourceQuotas,
+  HPA and Helm are not simulated yet, which is why Modules 7–13 are "coming soon".
+- Storage behaves like a local cluster (kind/k3s): the default `standard` StorageClass uses the local-path provisioner
+  with `WaitForFirstConsumer`, so volumes are node-local, pinned to the node of their first Pod, and only
+  ReadWriteOnce/ReadWriteOncePod can be provisioned. Files written with `kubectl exec` (`sh -c "echo … > file"`,
+  `touch`, `mkdir`, `rm`) are kept per volume, capped at 200 files of 4 KiB each.
 - `LoadBalancer` Services never get an external IP (no cloud provider), as on a local real cluster.
 - Rate limits are in-memory per API instance; use a shared store (e.g. Redis) before running several replicas.
 - No password reset or email verification yet.

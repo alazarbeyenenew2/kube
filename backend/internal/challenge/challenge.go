@@ -31,6 +31,9 @@ type Requirement struct {
 	Secret      string            `json:"secret,omitempty" yaml:"secret,omitempty"`
 	Resource    string            `json:"resource,omitempty" yaml:"resource,omitempty"` // cpu | memory
 	Min         int               `json:"min,omitempty" yaml:"min,omitempty"`
+	Claim       string            `json:"claim,omitempty" yaml:"claim,omitempty"`           // PersistentVolumeClaim name
+	MountPath   string            `json:"mount_path,omitempty" yaml:"mount_path,omitempty"` // where a claim is mounted
+	Path        string            `json:"path,omitempty" yaml:"path,omitempty"`             // file path inside a volume
 }
 
 // Question is a knowledge-check item. Answers never leave the server.
@@ -90,6 +93,22 @@ var requirementTypes = map[string][]string{
 	"secret_key":                 {"name", "key"},
 	"namespace_exists":           {"name"},
 	"no_unhealthy_pods":          {},
+	"pvc_exists":                 {"name"},
+	"pvc_bound":                  {"name"},
+	"pvc_storage":                {"name", "value"},
+	"pvc_access_mode":            {"name", "value"},
+	"pvc_storage_class":          {"name", "value"},
+	"pod_mounts_pvc":             {"name", "claim"},
+	"deployment_mounts_pvc":      {"name", "claim"},
+	"volume_file":                {"claim", "path"},
+	"pv_exists":                  {"name"},
+	"pv_reclaim_policy":          {"name", "value"},
+	"pv_phase":                   {"name", "value"},
+	"storageclass_exists":        {"name"},
+	"statefulset_exists":         {"name"},
+	"statefulset_ready":          {"name", "expected"},
+	"statefulset_storage":        {"name"},
+	"service_headless":           {"name"},
 }
 
 // RequirementTypes lists supported validator types (for the admin UI).
@@ -153,6 +172,10 @@ func (d *Definition) Validate() error {
 					missing = r.Resource != "cpu" && r.Resource != "memory"
 				case "min":
 					missing = r.Min == 0
+				case "claim":
+					missing = r.Claim == ""
+				case "path":
+					missing = r.Path == ""
 				}
 				if missing {
 					errs = append(errs, fmt.Sprintf("requirements[%d] (%s): field %q is required", i, r.Type, f))

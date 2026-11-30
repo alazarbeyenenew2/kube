@@ -30,8 +30,18 @@ func (c *Cluster) cmdExec(a *Args) (string, error) {
 				return "", errf("error: no pods found for deployment %s", n)
 			}
 			target = pods[0].Metadata.Name
+		case "statefulsets":
+			st := c.StatefulSet(ns, n)
+			if st == nil {
+				return "", notFound("statefulsets", n)
+			}
+			pods := c.StatefulSetPods(st)
+			if len(pods) == 0 {
+				return "", errf("error: no pods found for statefulset %s", n)
+			}
+			target = pods[0].Metadata.Name
 		default:
-			return "", errf("error: exec supports pods and deployments")
+			return "", errf("error: exec supports pods, deployments and statefulsets")
 		}
 	}
 	p := c.Pod(ns, target)
@@ -71,18 +81,67 @@ func (c *Cluster) cmdExec(a *Args) (string, error) {
 	prog := cmd[0]
 	args := cmd[1:]
 	if (prog == "sh" || prog == "bash" || prog == "/bin/sh" || prog == "/bin/bash") && len(args) >= 2 && args[0] == "-c" {
-		inner, err := Tokenize(strings.Join(args[1:], " "))
-		if err != nil {
-			return "", errf("error: %v", err)
-		}
-		if len(inner) == 0 {
-			return "", nil
-		}
-		prog, args = inner[0], inner[1:]
+		return c.execScript(p, idx, env, strings.Join(args[1:], " "))
 	}
+	return c.execProgram(p, idx, env, prog, args)
+}
+
+// execScript runs a `sh -c` script: commands joined by && or ;, each with an
+// optional > or >> redirection into the container's filesystem.
+func (c *Cluster) execScript(p *Pod, idx int, env map[string]string, script string) (string, error) {
+	steps, err := splitShell(expandVars(script, env))
+	if err != nil {
+		return "", errf("sh: %v", err)
+	}
+	outs := []string{}
+	var lastErr error
+	for _, st := range steps {
+		if st.andThen && lastErr != nil {
+			break
+		}
+		tokens, err := Tokenize(st.cmd)
+		if err != nil {
+			return "", errf("sh: %v", err)
+		}
+		if len(tokens) == 0 {
+			continue
+		}
+		out, err := c.execProgram(p, idx, env, tokens[0], tokens[1:])
+		lastErr = err
+		if err != nil {
+			if out != "" {
+				outs = append(outs, out)
+			}
+			outs = append(outs, err.Error())
+			continue
+		}
+		if st.redirect != "" {
+			content := out
+			if content != "" || tokens[0] == "echo" {
+				content += "\n"
+			}
+			if werr := c.writeFile(p, idx, st.target, content, st.redirect == ">>"); werr != nil {
+				lastErr = werr
+				outs = append(outs, werr.Error())
+			}
+			continue
+		}
+		if out != "" {
+			outs = append(outs, out)
+		}
+	}
+	if lastErr != nil {
+		return "", errf("%s", strings.Join(outs, "\n"))
+	}
+	return strings.Join(outs, "\n"), nil
+}
+
+func (c *Cluster) execProgram(p *Pod, idx int, env map[string]string, prog string, args []string) (string, error) {
+	ctr := &p.Spec.Containers[idx]
+	target := p.Metadata.Name
 	switch prog {
 	case "sh", "bash", "/bin/sh", "/bin/bash", "ash":
-		return "", errf("Interactive shells are not available in the simulator.\nRun a single command instead, for example:\n  kubectl exec %s -- env\n  kubectl exec %s -- curl http://<service-name>", target, target)
+		return "", errf("Interactive shells are not available in the simulator.\nRun a single command instead, for example:\n  kubectl exec %s -- env\n  kubectl exec %s -- sh -c \"echo hello > /tmp/hello.txt\"", target, target)
 	case "env", "printenv":
 		if len(args) > 0 {
 			if v, ok := env[args[0]]; ok {
@@ -104,15 +163,72 @@ func (c *Cluster) cmdExec(a *Args) (string, error) {
 		return strings.Join(out, " "), nil
 	case "ls":
 		dir := "/"
-		if len(args) > 0 {
-			dir = args[len(args)-1]
+		for _, a := range args {
+			if !strings.HasPrefix(a, "-") {
+				dir = a
+			}
 		}
-		return c.execLs(p, ctr, dir)
+		return c.execLs(p, idx, dir)
 	case "cat":
 		if len(args) == 0 {
 			return "", errf("cat: missing operand")
 		}
-		return c.execCat(p, ctr, args[0])
+		outs := []string{}
+		for _, f := range args {
+			out, err := c.execCat(p, idx, f)
+			if err != nil {
+				return strings.Join(outs, "\n"), err
+			}
+			outs = append(outs, strings.TrimSuffix(out, "\n"))
+		}
+		return strings.Join(outs, "\n"), nil
+	case "touch":
+		if len(args) == 0 {
+			return "", errf("touch: missing file operand")
+		}
+		for _, f := range args {
+			abs := absPath(f)
+			if _, ok := c.visibleFiles(p, idx)[abs]; ok {
+				continue
+			}
+			if err := c.writeFile(p, idx, f, "", true); err != nil {
+				return "", errf("%s", strings.Replace(err.Error(), "sh: can't create", "touch:", 1))
+			}
+		}
+		return "", nil
+	case "mkdir":
+		for _, d := range args {
+			if strings.HasPrefix(d, "-") {
+				continue
+			}
+			if err := c.makeDir(p, idx, d); err != nil {
+				return "", err
+			}
+		}
+		return "", nil
+	case "rm":
+		recursive := false
+		files := []string{}
+		for _, a := range args {
+			if strings.HasPrefix(a, "-") {
+				recursive = recursive || strings.ContainsAny(a, "rR")
+				continue
+			}
+			files = append(files, a)
+		}
+		if len(files) == 0 {
+			return "", errf("rm: missing operand")
+		}
+		for _, f := range files {
+			if err := c.removeFile(p, idx, f, recursive); err != nil {
+				return "", err
+			}
+		}
+		return "", nil
+	case "df":
+		return c.execDF(p, idx), nil
+	case "sleep", "true", "sync":
+		return "", nil
 	case "curl", "wget":
 		u := ""
 		for _, s := range args {
@@ -134,7 +250,7 @@ func (c *Cluster) cmdExec(a *Args) (string, error) {
 	case "date", "whoami", "id", "pwd", "uname":
 		return map[string]string{"date": c.now().UTC().Format("Mon Jan  2 15:04:05 UTC 2006"), "whoami": "root", "id": "uid=0(root) gid=0(root) groups=0(root)", "pwd": "/", "uname": "Linux"}[prog], nil
 	}
-	return "", errf("OCI runtime exec failed: exec: %q: executable file not found in $PATH\n(simulated commands: env, printenv, hostname, ls, cat, curl, wget, nslookup, ps, echo)", prog)
+	return "", errf("OCI runtime exec failed: exec: %q: executable file not found in $PATH\n(simulated commands: env, printenv, hostname, ls, cat, echo, touch, mkdir, rm, df, curl, wget, nslookup, ps; use sh -c \"...\" for > redirection and &&)", prog)
 }
 
 func processName(ctr *Container) string {
@@ -186,9 +302,12 @@ func (c *Cluster) mountedFiles(p *Pod, ctr *Container) map[string]string {
 	return files
 }
 
-func (c *Cluster) execLs(p *Pod, ctr *Container, dir string) (string, error) {
-	dir = path.Clean(dir)
-	files := c.mountedFiles(p, ctr)
+func (c *Cluster) execLs(p *Pod, idx int, dir string) (string, error) {
+	dir = absPath(dir)
+	files := c.visibleFiles(p, idx)
+	if _, ok := files[dir]; ok && dir != "/" {
+		return path.Base(dir), nil // ls on a file prints its name
+	}
 	entries := map[string]bool{}
 	for f := range files {
 		f = strings.TrimSuffix(f, "/")
@@ -206,7 +325,7 @@ func (c *Cluster) execLs(p *Pod, ctr *Container, dir string) (string, error) {
 		}
 	}
 	if len(entries) == 0 {
-		if _, ok := files[dir+"/"]; ok {
+		if _, ok := files[dir+"/"]; ok || dir == "/tmp" {
 			return "", nil
 		}
 		return "", errf("ls: cannot access '%s': No such file or directory\ncommand terminated with exit code 2", dir)
@@ -214,9 +333,9 @@ func (c *Cluster) execLs(p *Pod, ctr *Container, dir string) (string, error) {
 	return strings.Join(sortedKeys(entries), "\n"), nil
 }
 
-func (c *Cluster) execCat(p *Pod, ctr *Container, file string) (string, error) {
-	file = path.Clean(file)
-	if v, ok := c.mountedFiles(p, ctr)[file]; ok {
+func (c *Cluster) execCat(p *Pod, idx int, file string) (string, error) {
+	file = absPath(file)
+	if v, ok := c.visibleFiles(p, idx)[file]; ok {
 		return v, nil
 	}
 	switch file {
@@ -235,6 +354,9 @@ func (c *Cluster) resolve(fromNS, host string) (*Service, *Pod) {
 	host = strings.TrimSuffix(host, ".")
 	parts := strings.Split(host, ".")
 	name, ns := parts[0], fromNS
+	if p := c.resolvePodDNS(fromNS, parts); p != nil {
+		return nil, p
+	}
 	switch {
 	case len(parts) == 1:
 	case len(parts) == 2:
@@ -258,13 +380,59 @@ func (c *Cluster) resolve(fromNS, host string) (*Service, *Pod) {
 	return c.Service(ns, name), nil
 }
 
+// resolvePodDNS implements per-Pod records of headless Services:
+// <pod>.<service>[.<namespace>[.svc[.cluster.local]]] for StatefulSet Pods.
+func (c *Cluster) resolvePodDNS(fromNS string, parts []string) *Pod {
+	if len(parts) < 2 {
+		return nil
+	}
+	ns := fromNS
+	if len(parts) >= 3 && parts[2] != "svc" {
+		ns = parts[2]
+	}
+	svc := c.Service(ns, parts[1])
+	p := c.Pod(ns, parts[0])
+	if svc == nil || svc.Spec.ClusterIP != "None" || p == nil || len(p.Metadata.OwnerReferences) == 0 {
+		return nil
+	}
+	o := p.Metadata.OwnerReferences[0]
+	if s := c.StatefulSet(ns, o.Name); o.Kind == "StatefulSet" && s != nil && s.Spec.ServiceName == svc.Metadata.Name && p.Status.PodIP != "" {
+		return p
+	}
+	return nil
+}
+
 func (c *Cluster) execLookup(p *Pod, host string) (string, error) {
-	s, _ := c.resolve(p.Metadata.Namespace, host)
+	s, target := c.resolve(p.Metadata.Namespace, host)
 	header := "Server:\t\t10.96.0.10\nAddress:\t10.96.0.10#53\n\n"
-	if s == nil {
+	nx := func() (string, error) {
 		return header + fmt.Sprintf("** server can't find %s: NXDOMAIN", host), errf("command terminated with exit code 1")
 	}
-	return header + fmt.Sprintf("Name:\t%s.%s.svc.cluster.local\nAddress: %s", s.Metadata.Name, s.Metadata.Namespace, s.Spec.ClusterIP), nil
+	if target != nil {
+		if o := target.Metadata.OwnerReferences; len(o) > 0 && o[0].Kind == "StatefulSet" {
+			if st := c.StatefulSet(target.Metadata.Namespace, o[0].Name); st != nil {
+				return header + fmt.Sprintf("Name:\t%s.%s.%s.svc.cluster.local\nAddress: %s", target.Metadata.Name, st.Spec.ServiceName, target.Metadata.Namespace, target.Status.PodIP), nil
+			}
+		}
+		return nx()
+	}
+	if s == nil {
+		return nx()
+	}
+	fqdn := fmt.Sprintf("%s.%s.svc.cluster.local", s.Metadata.Name, s.Metadata.Namespace)
+	if s.Spec.ClusterIP == "None" {
+		// A headless Service has no virtual IP: DNS returns every ready Pod.
+		eps := c.Endpoints(s)
+		if len(eps) == 0 {
+			return nx()
+		}
+		lines := []string{}
+		for _, e := range eps {
+			lines = append(lines, fmt.Sprintf("Name:\t%s\nAddress: %s", fqdn, e.IP))
+		}
+		return header + strings.Join(lines, "\n"), nil
+	}
+	return header + fmt.Sprintf("Name:\t%s\nAddress: %s", fqdn, s.Spec.ClusterIP), nil
 }
 
 func (c *Cluster) execHTTP(from *Pod, prog, raw string) (string, error) {
@@ -298,6 +466,15 @@ func (c *Cluster) execHTTP(from *Pod, prog, raw string) (string, error) {
 			return fail(7, fmt.Sprintf("Failed to connect to %s port %d: Connection refused", host, port))
 		}
 		return c.respond(pod, &pod.Spec.Containers[0], port, u.Path, fail)
+	}
+	if svc.Spec.ClusterIP == "None" {
+		// Headless: DNS returned a Pod IP, so the client connects straight to the Pod.
+		eps := c.Endpoints(svc)
+		if len(eps) == 0 {
+			return fail(6, fmt.Sprintf("Could not resolve host: %s (headless Service %q has no ready Pods)", host, svc.Metadata.Name))
+		}
+		target := c.Pod(svc.Metadata.Namespace, eps[int(c.Tick)%len(eps)].PodName)
+		return c.respond(target, &target.Spec.Containers[0], port, u.Path, fail)
 	}
 	var sp *ServicePort
 	for i := range svc.Spec.Ports {

@@ -104,11 +104,17 @@ type SecretVolumeSource struct {
 	SecretName string `json:"secretName" yaml:"secretName"`
 }
 
+type PVCVolumeSource struct {
+	ClaimName string `json:"claimName" yaml:"claimName"`
+	ReadOnly  bool   `json:"readOnly,omitempty" yaml:"readOnly,omitempty"`
+}
+
 type Volume struct {
-	Name      string                 `json:"name" yaml:"name"`
-	ConfigMap *ConfigMapVolumeSource `json:"configMap,omitempty" yaml:"configMap,omitempty"`
-	Secret    *SecretVolumeSource    `json:"secret,omitempty" yaml:"secret,omitempty"`
-	EmptyDir  *struct{}              `json:"emptyDir,omitempty" yaml:"emptyDir,omitempty"`
+	Name                  string                 `json:"name" yaml:"name"`
+	ConfigMap             *ConfigMapVolumeSource `json:"configMap,omitempty" yaml:"configMap,omitempty"`
+	Secret                *SecretVolumeSource    `json:"secret,omitempty" yaml:"secret,omitempty"`
+	EmptyDir              *struct{}              `json:"emptyDir,omitempty" yaml:"emptyDir,omitempty"`
+	PersistentVolumeClaim *PVCVolumeSource       `json:"persistentVolumeClaim,omitempty" yaml:"persistentVolumeClaim,omitempty"`
 }
 
 type PodSpec struct {
@@ -142,6 +148,19 @@ type Pod struct {
 	Metadata ObjectMeta `json:"metadata"`
 	Spec     PodSpec    `json:"spec"`
 	Status   PodStatus  `json:"status"`
+	// FS is the Pod's simulated writable storage, never rendered in manifests:
+	// emptyDir contents per volume and each container's writable layer.
+	FS *PodFS `json:"fs,omitempty"`
+}
+
+// PodFS holds files written with kubectl exec. Paths in EmptyDirs are
+// relative to the volume root; paths in Layers are absolute.
+type PodFS struct {
+	EmptyDirs map[string]map[string]string `json:"emptyDirs,omitempty"`
+	Layers    map[string]map[string]string `json:"layers,omitempty"`
+	// LayerRestarts records the container restart count when its layer was
+	// written: a restarted container starts from a clean image filesystem.
+	LayerRestarts map[string]int `json:"layerRestarts,omitempty"`
 }
 
 type LabelSelector struct {

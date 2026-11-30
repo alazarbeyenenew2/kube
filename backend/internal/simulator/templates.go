@@ -77,6 +77,161 @@ spec:
 			"kubectl set env deployment/api APP_MODE=production",
 			"kubectl expose deployment api --port=80 --target-port=80",
 		}},
+	"storage-ephemeral": {ID: "storage-ephemeral", Description: "A manifest for a Pod with an emptyDir volume, ready to apply.",
+		Files: map[string]string{"scratch-pod.yaml": `apiVersion: v1
+kind: Pod
+metadata:
+  name: scratch
+spec:
+  containers:
+    - name: app
+      image: nginx
+      volumeMounts:
+        - name: cache
+          mountPath: /cache
+  volumes:
+    - name: cache
+      emptyDir: {}
+`}},
+	"storage-pvc": {ID: "storage-pvc", Description: "Manifests for a PersistentVolumeClaim and a Pod that mounts it.",
+		Files: map[string]string{"data-pvc.yaml": `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+`, "writer-pod.yaml": `apiVersion: v1
+kind: Pod
+metadata:
+  name: writer
+spec:
+  containers:
+    - name: app
+      image: nginx
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: data
+`}},
+	"storage-static": {ID: "storage-static", Description: "Manifests for a hand-made PersistentVolume and a claim that asks for it.",
+		Files: map[string]string{"manual-pv.yaml": `apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: manual-pv
+spec:
+  storageClassName: manual
+  capacity:
+    storage: 2Gi
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  hostPath:
+    path: /mnt/manual
+`, "manual-claim.yaml": `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: manual-claim
+spec:
+  storageClassName: manual
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+`}},
+	"storage-statefulset": {ID: "storage-statefulset", Description: "A manifest for a headless Service and a three-replica StatefulSet with per-Pod storage.",
+		Files: map[string]string{"web.yaml": `apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  clusterIP: None
+  selector:
+    app: web
+  ports:
+    - port: 80
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: web
+spec:
+  serviceName: web
+  replicas: 3
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - name: www
+              mountPath: /usr/share/nginx/html
+  volumeClaimTemplates:
+    - metadata:
+        name: www
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi
+`}},
+	"pending-pvc": {ID: "pending-pvc", Description: "A cache Deployment stuck in Pending because its claim asks for a StorageClass that doesn't exist.",
+		Files: map[string]string{"cache.yaml": `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cache-data
+spec:
+  storageClassName: fast-ssd
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cache
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cache
+  template:
+    metadata:
+      labels:
+        app: cache
+    spec:
+      containers:
+        - name: redis
+          image: redis:7
+          ports:
+            - containerPort: 6379
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: cache-data
+`},
+		Commands: []string{"kubectl apply -f cache.yaml"}},
 }
 
 // Templates lists available lab template IDs.

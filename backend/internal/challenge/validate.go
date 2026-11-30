@@ -82,6 +82,44 @@ func (r Requirement) Describe() string {
 		return fmt.Sprintf("Namespace `%s` exists", r.Name)
 	case "no_unhealthy_pods":
 		return "No Pod in the namespace is failing (CrashLoopBackOff, ImagePullBackOff, config errors)"
+	case "pvc_exists":
+		return fmt.Sprintf("A PersistentVolumeClaim named `%s` exists%s", r.Name, ns)
+	case "pvc_bound":
+		return fmt.Sprintf("PersistentVolumeClaim `%s` is Bound to a volume", r.Name)
+	case "pvc_storage":
+		return fmt.Sprintf("PersistentVolumeClaim `%s` requests %s of storage", r.Name, r.Value)
+	case "pvc_access_mode":
+		return fmt.Sprintf("PersistentVolumeClaim `%s` uses the %s access mode", r.Name, r.Value)
+	case "pvc_storage_class":
+		return fmt.Sprintf("PersistentVolumeClaim `%s` uses the StorageClass `%s`", r.Name, r.Value)
+	case "pod_mounts_pvc":
+		if r.MountPath != "" {
+			return fmt.Sprintf("Pod `%s` mounts claim `%s` at `%s`", r.Name, r.Claim, r.MountPath)
+		}
+		return fmt.Sprintf("Pod `%s` mounts claim `%s`", r.Name, r.Claim)
+	case "deployment_mounts_pvc":
+		return fmt.Sprintf("Deployment `%s` mounts claim `%s`", r.Name, r.Claim)
+	case "volume_file":
+		if r.Value != "" {
+			return fmt.Sprintf("The volume of claim `%s` contains `%s` with the text `%s`", r.Claim, r.Path, r.Value)
+		}
+		return fmt.Sprintf("The volume of claim `%s` contains the file `%s`", r.Claim, r.Path)
+	case "pv_exists":
+		return fmt.Sprintf("A PersistentVolume named `%s` exists", r.Name)
+	case "pv_reclaim_policy":
+		return fmt.Sprintf("PersistentVolume `%s` has the reclaim policy %s", r.Name, r.Value)
+	case "pv_phase":
+		return fmt.Sprintf("PersistentVolume `%s` is %s", r.Name, r.Value)
+	case "storageclass_exists":
+		return fmt.Sprintf("A StorageClass named `%s` exists", r.Name)
+	case "statefulset_exists":
+		return fmt.Sprintf("A StatefulSet named `%s` exists%s", r.Name, ns)
+	case "statefulset_ready":
+		return fmt.Sprintf("StatefulSet `%s` has %d ready replicas", r.Name, exp)
+	case "statefulset_storage":
+		return fmt.Sprintf("Every Pod of StatefulSet `%s` has its own Bound PersistentVolumeClaim", r.Name)
+	case "service_headless":
+		return fmt.Sprintf("Service `%s` is headless (clusterIP: None)", r.Name)
 	}
 	return r.Type
 }
@@ -442,6 +480,99 @@ func check(r Requirement, c *sim.Cluster) (bool, string) {
 			return true, ""
 		}
 		return false, fmt.Sprintf("Namespace `%s` doesn't exist.", r.Name)
+	case "pvc_exists", "pvc_bound", "pvc_storage", "pvc_access_mode", "pvc_storage_class":
+		return checkClaim(r, c, ns)
+	case "pod_mounts_pvc":
+		p, fb := needPod()
+		if p == nil {
+			return false, fb
+		}
+		return specMountsClaim(p.Spec, r, "Pod `"+r.Name+"`")
+	case "deployment_mounts_pvc":
+		d, fb := needDeploy(r.Name)
+		if d == nil {
+			return false, fb
+		}
+		return specMountsClaim(d.Spec.Template.Spec, r, "Deployment `"+r.Name+"`")
+	case "volume_file":
+		pvc := c.PVC(ns, r.Claim)
+		if pvc == nil {
+			return false, fmt.Sprintf("No PersistentVolumeClaim named `%s`.", r.Claim)
+		}
+		pv := c.BoundVolume(pvc)
+		if pv == nil {
+			return false, fmt.Sprintf("Claim `%s` is %s, so it has no volume yet. A Pod must use it before the default StorageClass creates one.", r.Claim, pvc.Status.Phase)
+		}
+		rel := strings.TrimPrefix(r.Path, "/")
+		content, ok := pv.Data[rel]
+		if !ok {
+			return false, fmt.Sprintf("The volume has no file `%s`. Paths are relative to the volume root: a file written to `<mountPath>/%s` inside the container lands here.", rel, rel)
+		}
+		if r.Value != "" && !strings.Contains(content, r.Value) {
+			return false, fmt.Sprintf("`%s` exists but doesn't contain `%s`.", rel, r.Value)
+		}
+		return true, ""
+	case "pv_exists", "pv_reclaim_policy", "pv_phase":
+		pv := c.PV(r.Name)
+		if pv == nil {
+			return false, fmt.Sprintf("No PersistentVolume named `%s` (PersistentVolumes are cluster-scoped: `kubectl get pv`).", r.Name)
+		}
+		if r.Type == "pv_reclaim_policy" && !strings.EqualFold(pv.Spec.ReclaimPolicy, r.Value) {
+			return false, fmt.Sprintf("PersistentVolume `%s` has reclaim policy %s, expected %s.", r.Name, pv.Spec.ReclaimPolicy, r.Value)
+		}
+		if r.Type == "pv_phase" && !strings.EqualFold(pv.Status.Phase, r.Value) {
+			return false, fmt.Sprintf("PersistentVolume `%s` is %s, expected %s.", r.Name, pv.Status.Phase, r.Value)
+		}
+		return true, ""
+	case "storageclass_exists":
+		if c.StorageClass(r.Name) != nil {
+			return true, ""
+		}
+		return false, fmt.Sprintf("No StorageClass named `%s` (`kubectl get storageclass`).", r.Name)
+	case "statefulset_exists", "statefulset_ready", "statefulset_storage":
+		s := c.StatefulSet(ns, r.Name)
+		if s == nil {
+			return false, fmt.Sprintf("No StatefulSet named `%s` in namespace `%s`.", r.Name, ns)
+		}
+		switch r.Type {
+		case "statefulset_ready":
+			if s.Spec.Replicas != exp {
+				return false, fmt.Sprintf("StatefulSet `%s` asks for %d replicas; the task needs %d.", r.Name, s.Spec.Replicas, exp)
+			}
+			if s.Status.ReadyReplicas != exp {
+				for _, p := range c.StatefulSetPods(s) {
+					if !p.Status.Ready {
+						return false, fmt.Sprintf("%d of %d Pods are Ready; `%s` is `%s`. StatefulSets start Pods one at a time and wait for each to be Ready.", s.Status.ReadyReplicas, exp, p.Metadata.Name, sim.PodDisplayStatus(p))
+					}
+				}
+				return false, fmt.Sprintf("%d of %d Pods are Ready.", s.Status.ReadyReplicas, exp)
+			}
+		case "statefulset_storage":
+			if len(s.Spec.VolumeClaimTemplates) == 0 {
+				return false, fmt.Sprintf("StatefulSet `%s` has no volumeClaimTemplates, so its Pods have no storage of their own.", r.Name)
+			}
+			pods := c.StatefulSetPods(s)
+			if len(pods) < s.Spec.Replicas || s.Spec.Replicas == 0 {
+				return false, "Not every Pod exists yet."
+			}
+			for _, p := range pods {
+				for _, cl := range sim.PodClaims(p) {
+					if pvc := c.PVC(ns, cl); pvc == nil || pvc.Status.Phase != "Bound" {
+						return false, fmt.Sprintf("Claim `%s` of Pod `%s` is not Bound.", cl, p.Metadata.Name)
+					}
+				}
+			}
+		}
+		return true, ""
+	case "service_headless":
+		s, fb := needSvc()
+		if s == nil {
+			return false, fb
+		}
+		if s.Spec.ClusterIP == "None" {
+			return true, ""
+		}
+		return false, fmt.Sprintf("Service `%s` has the virtual IP %s. A headless Service sets `clusterIP: None` (it can't be changed later: delete and recreate it).", r.Name, s.Spec.ClusterIP)
 	case "no_unhealthy_pods":
 		for _, p := range c.PodsIn(ns) {
 			switch st := sim.PodDisplayStatus(p); st {
@@ -452,6 +583,62 @@ func check(r Requirement, c *sim.Cluster) (bool, string) {
 		return true, ""
 	}
 	return false, "unknown requirement type"
+}
+
+func checkClaim(r Requirement, c *sim.Cluster, ns string) (bool, string) {
+	pvc := c.PVC(ns, r.Name)
+	if pvc == nil {
+		return false, fmt.Sprintf("No PersistentVolumeClaim named `%s` in namespace `%s`. Check with `kubectl get pvc -n %s`.", r.Name, ns, ns)
+	}
+	switch r.Type {
+	case "pvc_bound":
+		if pvc.Status.Phase == "Bound" && !pvc.Terminating {
+			return true, ""
+		}
+		return false, fmt.Sprintf("Claim `%s` is %s. `kubectl describe pvc %s` shows why in its Events.", r.Name, pvc.Status.Phase, r.Name)
+	case "pvc_storage":
+		if sim.StorageBytes(pvc.Spec.Request) == sim.StorageBytes(r.Value) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("Claim `%s` requests %s, expected %s.", r.Name, pvc.Spec.Request, r.Value)
+	case "pvc_access_mode":
+		for _, m := range pvc.Spec.AccessModes {
+			if m == r.Value {
+				return true, ""
+			}
+		}
+		return false, fmt.Sprintf("Claim `%s` uses %s, expected %s.", r.Name, strings.Join(pvc.Spec.AccessModes, ", "), r.Value)
+	case "pvc_storage_class":
+		if cls := pvc.Spec.StorageClassName; cls != nil && *cls == r.Value {
+			return true, ""
+		}
+		return false, fmt.Sprintf("Claim `%s` doesn't use the StorageClass `%s`.", r.Name, r.Value)
+	}
+	return true, ""
+}
+
+func specMountsClaim(s sim.PodSpec, r Requirement, what string) (bool, string) {
+	vol := ""
+	for _, v := range s.Volumes {
+		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == r.Claim {
+			vol = v.Name
+		}
+	}
+	if vol == "" {
+		return false, fmt.Sprintf("%s has no volume that references claim `%s` (spec.volumes[].persistentVolumeClaim.claimName).", what, r.Claim)
+	}
+	for _, ct := range s.Containers {
+		for _, m := range ct.VolumeMounts {
+			if m.Name != vol {
+				continue
+			}
+			if r.MountPath == "" || strings.TrimSuffix(m.MountPath, "/") == strings.TrimSuffix(r.MountPath, "/") {
+				return true, ""
+			}
+			return false, fmt.Sprintf("The claim is mounted at `%s`, expected `%s`.", m.MountPath, r.MountPath)
+		}
+	}
+	return false, fmt.Sprintf("%s declares the volume `%s` but no container mounts it (containers[].volumeMounts).", what, vol)
 }
 
 func specHasPort(s sim.PodSpec, port int) bool {

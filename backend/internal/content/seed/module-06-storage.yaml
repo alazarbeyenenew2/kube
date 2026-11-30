@@ -1,15 +1,825 @@
 id: m6-storage
 title: Storage and StatefulSets
 goal: Understand persistent data in Kubernetes.
-summary: Volumes, PersistentVolumes and claims, StorageClasses and StatefulSets.
-coming_soon: true
-planned:
-  - "Ephemeral container storage"
-  - "Volumes"
-  - "PersistentVolumes and PersistentVolumeClaims"
-  - "StorageClasses"
-  - "StatefulSets"
-  - "Stateful application considerations"
-  - "Challenge: attach a PVC to a Pod and explain what happens to data on replacement"
-lessons: []
-challenges: []
+summary: Ephemeral storage and volumes, PersistentVolumes and claims, StorageClasses, reclaim policies and StatefulSets.
+coming_soon: false
+planned: []
+lessons:
+  - id: ephemeral-storage
+    title: Ephemeral storage and volumes
+    est_minutes: 12
+    body:
+      summary: Find out where a container's files live, and how long they last.
+      objectives:
+        - Explain why files written inside a container are lost when it restarts
+        - Use an emptyDir volume to share scratch space that outlives a container restart
+        - Predict what happens to each kind of data when a Pod is deleted
+      lab_template: storage-ephemeral
+      sections:
+        - type: markdown
+          title: Containers forget
+          content: |
+            A container gets a fresh copy of its image's filesystem every time it starts. Anything a process
+            writes, such as uploaded files, a cache or a SQLite database, goes into a thin **writable layer** on top
+            of the image. That layer belongs to the container: when the container crashes and the kubelet
+            restarts it, the new container starts from the clean image again.
+
+            That's fine for stateless web servers, but most applications need some data to outlive the container
+            that wrote it. Kubernetes handles that with **volumes**: directories that are declared in the Pod spec
+            and mounted into containers at a path you choose.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart TB
+              subgraph Pod["Pod scratch"]
+                C["Container app<br/>writable layer: /tmp"]
+                V[("emptyDir volume<br/>mounted at /cache")]
+                C --- V
+              end
+              R["Container restart"] -.->|"wipes"| C
+              D["Pod deleted"] -.->|"wipes"| V
+        - type: markdown
+          title: emptyDir — scratch space for the Pod
+          content: |
+            An `emptyDir` volume is created empty when the Pod is scheduled to a node and deleted with the Pod.
+            It **survives container restarts** and can be shared by every container in the Pod, which makes it
+            the usual choice for caches, temporary files and data passed between a sidecar and the main
+            container.
+
+            It is still tied to one Pod on one node. Delete the Pod (or let a Deployment replace it during a
+            rollout) and the data is gone.
+        - type: terminal_exercise
+          id: write-ephemeral
+          title: "Practice: write to the layer and to a volume"
+          instructions: |
+            `scratch-pod.yaml` is already in the YAML tab. Apply it, wait for the Pod to run, then write one file
+            into the container's own filesystem (`/tmp`) and one into the `emptyDir` volume (`/cache`).
+            `df` shows which paths are separate mounts.
+          commands:
+            - kubectl apply -f scratch-pod.yaml
+            - kubectl get pods
+            - kubectl exec scratch -- sh -c "echo layer > /tmp/a.txt && echo volume > /cache/b.txt"
+            - kubectl exec scratch -- df -h
+          checks:
+            - type: pod_running
+              name: scratch
+        - type: terminal_exercise
+          id: replace-scratch
+          title: "Try it: replace the Pod"
+          optional: true
+          instructions: |
+            Delete the Pod and create it again from the same manifest, then look for both files. Neither one
+            survives, because both lived and died with the Pod.
+          commands:
+            - kubectl delete pod scratch
+            - kubectl apply -f scratch-pod.yaml
+            - kubectl exec scratch -- ls /cache
+            - kubectl exec scratch -- cat /tmp/a.txt
+        - type: callout
+          variant: mistake
+          title: "\"It worked until the Pod restarted\""
+          content: |
+            A database in a Deployment without a persistent volume runs perfectly until the first rollout,
+            node drain or OOM kill, and then every row is gone. If losing the data would hurt, it needs a
+            **PersistentVolumeClaim** (next lesson), not the container filesystem or an `emptyDir`.
+        - type: callout
+          variant: info
+          title: Other volume types you'll meet
+          content: |
+            You already used `configMap` and `secret` volumes in the previous module. Those are read-only
+            projections of API objects. Real clusters add many more types (cloud disks, NFS, CSI drivers), but
+            applications should reach them through a **PersistentVolumeClaim** rather than naming the storage
+            directly in the Pod.
+      knowledge_check:
+        - id: q-layer
+          kind: single
+          prompt: A container writes `/tmp/cache.db`, crashes, and the kubelet restarts it. What does the new container see?
+          options:
+            - The same file, because it is the same Pod
+            - No file, because a restarted container starts from the image again
+            - The file, but read-only
+          answer: [1]
+          explanation: The writable layer belongs to the container instance. A restart starts from the clean image.
+        - id: q-emptydir
+          kind: multi
+          prompt: Which statements about `emptyDir` are true? (select all that apply)
+          options:
+            - It survives a container restart
+            - It survives the Pod being deleted and recreated
+            - All containers in the Pod can mount it
+            - It is a good place for a production database
+          answer: [0, 2]
+          explanation: emptyDir lives exactly as long as the Pod. Data that must outlive the Pod needs a PersistentVolumeClaim.
+
+  - id: persistent-volume-claims
+    title: PersistentVolumes and PersistentVolumeClaims
+    est_minutes: 18
+    body:
+      summary: Ask for storage with a claim, let the cluster provision a volume, and keep data across Pod replacement.
+      objectives:
+        - Explain the roles of a PersistentVolumeClaim, a PersistentVolume and a StorageClass
+        - Create a claim and mount it into a Pod
+        - Show that data on a claim survives deleting the Pod
+      lab_template: storage-pvc
+      sections:
+        - type: markdown
+          title: Asking for storage instead of building it
+          content: |
+            Kubernetes separates **what an application needs** from **how storage is provided**:
+
+            - A **PersistentVolumeClaim (PVC)** is a request, written by the application team: *"I need 1Gi
+              that one node can read and write."* It lives in a namespace, next to the app.
+            - A **PersistentVolume (PV)** is an actual piece of storage, such as a cloud disk, an NFS export or
+              a directory on a node. It is cluster-scoped and exists independently of any Pod.
+            - A **StorageClass** describes *how* to create PVs on demand. When a claim names a class (or
+              uses the default one), the class's **provisioner** creates a matching PV automatically. This is
+              called **dynamic provisioning**.
+
+            Kubernetes **binds** each claim to exactly one volume. Pods then mount the *claim*, so the Pod spec
+            never needs to know which disk is behind it.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart LR
+              Pod["Pod writer"] -->|"volumes: persistentVolumeClaim"| PVC["PVC data<br/>1Gi, ReadWriteOnce"]
+              PVC -->|"bound to"| PV["PV pvc-...<br/>1Gi"]
+              SC["StorageClass standard<br/>(default)"] -.->|"provisions"| PV
+              PV --> Disk[("Directory on the node")]
+        - type: code
+          language: yaml
+          title: data-pvc.yaml — a claim for 1Gi
+          content: |
+            apiVersion: v1
+            kind: PersistentVolumeClaim
+            metadata:
+              name: data
+            spec:
+              accessModes:
+                - ReadWriteOnce          # one node may mount it read-write
+              resources:
+                requests:
+                  storage: 1Gi           # minimum size you need
+              # no storageClassName: the cluster's default class is used
+        - type: terminal_exercise
+          id: create-claim
+          title: "Practice: create a claim"
+          instructions: |
+            Apply `data-pvc.yaml` and look at the claim. It stays **Pending**. `describe` tells you why: the
+            lab's default StorageClass uses `WaitForFirstConsumer`, so it waits until a Pod actually needs the
+            volume and then creates it on the node where that Pod runs.
+          commands:
+            - kubectl apply -f data-pvc.yaml
+            - kubectl get pvc
+            - kubectl describe pvc data
+            - kubectl get storageclass
+          checks:
+            - type: pvc_exists
+              name: data
+        - type: code
+          language: yaml
+          title: writer-pod.yaml — mounting the claim
+          content: |
+            apiVersion: v1
+            kind: Pod
+            metadata:
+              name: writer
+            spec:
+              containers:
+                - name: app
+                  image: nginx
+                  volumeMounts:
+                    - name: data          # refers to the volume below
+                      mountPath: /data    # where it appears in the container
+              volumes:
+                - name: data
+                  persistentVolumeClaim:
+                    claimName: data       # the PVC, not the PV
+        - type: terminal_exercise
+          id: use-claim
+          title: "Practice: give the claim a consumer"
+          instructions: |
+            Apply `writer-pod.yaml`. Now that a Pod uses the claim, the provisioner creates a PersistentVolume
+            and binds it. Compare `get pvc` with `get pv`: the claim's VOLUME column names the new PV.
+          commands:
+            - kubectl apply -f writer-pod.yaml
+            - kubectl get pvc
+            - kubectl get pv
+            - kubectl describe pod writer
+          checks:
+            - type: pvc_bound
+              name: data
+            - type: pod_mounts_pvc
+              name: writer
+              claim: data
+              mount_path: /data
+            - type: pod_running
+              name: writer
+        - type: terminal_exercise
+          id: survive-replacement
+          title: "Practice: prove the data outlives the Pod"
+          instructions: |
+            Write `hello` into `/data/hello.txt`, delete the Pod, create it again from the same manifest and
+            read the file back. The new Pod is a different Pod, but it mounts the same claim, so the same volume.
+          commands:
+            - kubectl exec writer -- sh -c "echo hello > /data/hello.txt"
+            - kubectl delete pod writer
+            - kubectl apply -f writer-pod.yaml
+            - kubectl exec writer -- cat /data/hello.txt
+          checks:
+            - type: volume_file
+              claim: data
+              path: hello.txt
+              value: hello
+            - type: pod_running
+              name: writer
+        - type: callout
+          variant: warning
+          title: Deleting the claim deletes the data
+          content: |
+            Dynamically provisioned volumes usually inherit the class's `reclaimPolicy: Delete`. Deleting the
+            **claim** deletes the volume and everything on it. While a running Pod still uses a claim, Kubernetes
+            protects it: `kubectl delete pvc` leaves it **Terminating** until the Pod is gone.
+        - type: callout
+          variant: limitation
+          title: Simulator note
+          content: |
+            The lab behaves like a local cluster (kind or k3s): volumes are directories on a node, created by the
+            `rancher.io/local-path` provisioner. A volume is pinned to the node where it was first used, and Pods
+            that mount it are scheduled there. Cloud clusters use network disks instead, but the objects and
+            commands are the same.
+      knowledge_check:
+        - id: q-roles
+          kind: match
+          prompt: Match each object to its role.
+          slots: ["Request for storage, in the app's namespace", "The actual storage, cluster-scoped", "Recipe for creating volumes on demand"]
+          options: ["PersistentVolumeClaim", "PersistentVolume", "StorageClass"]
+          matches:
+            "Request for storage, in the app's namespace": PersistentVolumeClaim
+            "The actual storage, cluster-scoped": PersistentVolume
+            "Recipe for creating volumes on demand": StorageClass
+        - id: q-pending
+          kind: single
+          prompt: A new claim is Pending with the event `waiting for first consumer to be created before binding`. What's going on?
+          options:
+            - The storage system is broken
+            - Nothing is wrong. The class waits for a Pod to use the claim before creating the volume
+            - The claim asks for too much storage
+          answer: [1]
+          explanation: WaitForFirstConsumer delays provisioning so the volume is created where the Pod is scheduled.
+        - id: q-mount
+          kind: single
+          prompt: What does a Pod reference in `spec.volumes` to get persistent storage?
+          options: ["The PersistentVolume name", "The PersistentVolumeClaim name", "The StorageClass name", "The node's disk path"]
+          answer: [1]
+
+  - id: storage-classes
+    title: StorageClasses, access modes and reclaim policies
+    est_minutes: 15
+    body:
+      summary: How claims find volumes, what access modes promise, and what happens to data when a claim is deleted.
+      objectives:
+        - Read a StorageClass and explain its binding mode and reclaim policy
+        - Bind a claim to a hand-made PersistentVolume
+        - Explain the difference between the Delete and Retain reclaim policies
+      lab_template: storage-static
+      sections:
+        - type: markdown
+          title: What a StorageClass decides
+          content: |
+            A **StorageClass** is the cluster administrator's menu of storage. Each class names a
+            **provisioner** (the driver that creates volumes) plus a few policies copied to every volume it
+            creates:
+
+            | Field | Meaning |
+            |---|---|
+            | `provisioner` | Who creates the volume, for example a cloud disk CSI driver. `kubernetes.io/no-provisioner` means "only hand-made PVs". |
+            | `reclaimPolicy` | `Delete` (default): deleting the claim deletes the volume. `Retain`: keep the volume and its data. |
+            | `volumeBindingMode` | `Immediate`: provision when the claim is created. `WaitForFirstConsumer`: wait for a Pod, so the volume lands in the right zone or node. |
+            | `allowVolumeExpansion` | Whether claims can be grown later by raising `resources.requests.storage`. |
+
+            One class can be marked as the **default** with the annotation
+            `storageclass.kubernetes.io/is-default-class: "true"`. Claims that don't set `storageClassName` get it.
+        - type: terminal_exercise
+          id: inspect-classes
+          title: "Look: the lab's default class"
+          optional: true
+          instructions: |
+            List the classes and describe the default one. Notice `(default)`, the provisioner and the binding mode.
+          commands:
+            - kubectl get storageclass
+            - kubectl describe storageclass standard
+        - type: markdown
+          title: Static provisioning and binding
+          content: |
+            Before dynamic provisioning, an administrator created PersistentVolumes by hand and claims were
+            matched to them. That still works and is common for existing NFS shares or pre-created disks.
+            A claim binds to an available PV when:
+
+            - the **storageClassName** is the same (it doesn't have to be a real class),
+            - the PV is **at least as large** as the request (a 1Gi claim can bind a 2Gi PV and gets all 2Gi),
+            - the PV supports **every access mode** the claim asks for.
+        - type: terminal_exercise
+          id: static-binding
+          title: "Practice: bind a claim to a hand-made volume"
+          instructions: |
+            Apply `manual-pv.yaml` and check the volume is **Available**. Then apply `manual-claim.yaml`, which
+            asks for 1Gi with the class `manual`. Look at the claim's CAPACITY: it's the volume's size, not the
+            request.
+          commands:
+            - kubectl apply -f manual-pv.yaml
+            - kubectl get pv
+            - kubectl apply -f manual-claim.yaml
+            - kubectl get pv,pvc
+          checks:
+            - type: pvc_bound
+              name: manual-claim
+            - type: pvc_storage_class
+              name: manual-claim
+              value: manual
+        - type: terminal_exercise
+          id: reclaim
+          title: "Practice: delete the claim, keep the data"
+          instructions: |
+            `manual-pv` uses `persistentVolumeReclaimPolicy: Retain`. Delete the claim and look at the volume:
+            it becomes **Released**. The data is still there, but no new claim can bind it until an administrator
+            inspects it and clears its `claimRef`. That's deliberate, because someone else's old data shouldn't
+            appear in your new claim.
+          commands:
+            - kubectl delete pvc manual-claim
+            - kubectl get pv
+            - kubectl describe pv manual-pv
+          checks:
+            - type: pv_phase
+              name: manual-pv
+              value: Released
+        - type: markdown
+          title: Access modes
+          content: |
+            Access modes describe how a volume can be **mounted by nodes**, not by Pods:
+
+            - **ReadWriteOnce (RWO)**: read-write by a single node. Several Pods on that node may share it.
+              Block storage (cloud disks, local disks) usually supports only this.
+            - **ReadOnlyMany (ROX)**: read-only by many nodes.
+            - **ReadWriteMany (RWX)**: read-write by many nodes at once. Needs shared file storage (NFS, CephFS,
+              cloud file services).
+            - **ReadWriteOncePod (RWOP)**: read-write by exactly one Pod in the whole cluster.
+
+            Ask for the mode your app really needs. A claim for RWX on a provisioner that can't provide it never
+            binds. In this lab, try a `ReadWriteMany` claim and read the ProvisioningFailed event.
+        - type: callout
+          variant: tip
+          title: Growing a volume
+          content: |
+            If the class has `allowVolumeExpansion: true`, raise `spec.resources.requests.storage` in the claim
+            and apply it again. Claims can grow but never shrink, and every other field of a claim is immutable.
+            To change the class or access mode, create a new claim and copy the data over.
+      knowledge_check:
+        - id: q-bind
+          kind: single
+          prompt: "Available PVs (class `manual`): 500Mi, 2Gi and 10Gi. A claim asks for 1Gi with class `manual`. Which one does it bind?"
+          options: ["500Mi", "2Gi", "10Gi", "None — sizes must match exactly"]
+          answer: [1]
+          explanation: The binder picks the smallest volume that satisfies the request.
+        - id: q-reclaim
+          kind: single
+          prompt: "A claim backed by a volume with `reclaimPolicy: Delete` is deleted. What happens to the data?"
+          options:
+            - It is kept and the volume becomes Available
+            - The volume and its data are deleted
+            - It is kept and the volume becomes Released
+          answer: [1]
+        - id: q-rwx
+          kind: single
+          prompt: Three Deployment replicas on different nodes must write to the same files. Which access mode do they need?
+          options: ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"]
+          answer: [2]
+
+  - id: statefulsets
+    title: StatefulSets
+    est_minutes: 20
+    body:
+      summary: Give each replica a stable name, a stable DNS record and storage of its own.
+      objectives:
+        - Explain what a StatefulSet guarantees that a Deployment doesn't
+        - Create a StatefulSet with a headless Service and volumeClaimTemplates
+        - Show that a replaced Pod keeps its name and its data
+      lab_template: storage-statefulset
+      sections:
+        - type: markdown
+          title: When replicas aren't interchangeable
+          content: |
+            Deployment Pods are cattle: random names, any of them can serve any request, and a replacement is a
+            brand-new Pod. Databases, message brokers and consensus systems (PostgreSQL replicas, Kafka,
+            etcd, ZooKeeper) need something different: **each replica has an identity** and its own data, and
+            peers must find each other by name.
+
+            A **StatefulSet** provides that:
+
+            - **Stable names**: Pods are called `web-0`, `web-1`, `web-2`. A replacement for `web-1` is called
+              `web-1` again.
+            - **Ordered operations**: Pods are created one at a time in order (0, 1, 2), each waiting for the
+              previous one to be Ready. Scaling down and rolling updates go from the highest ordinal down.
+            - **Stable storage**: `volumeClaimTemplates` create one claim per Pod (`www-web-0`, `www-web-1`, …).
+              A replaced Pod gets *its* claim back.
+            - **Stable network identity**: with a **headless Service** (`clusterIP: None`) each Pod gets a DNS
+              name such as `web-0.web.default.svc.cluster.local`.
+        - type: diagram
+          diagram_type: mermaid
+          content: |
+            flowchart LR
+              S["StatefulSet web<br/>replicas: 3"] --> P0["web-0"]
+              S --> P1["web-1"]
+              S --> P2["web-2"]
+              P0 --> C0[("PVC www-web-0")]
+              P1 --> C1[("PVC www-web-1")]
+              P2 --> C2[("PVC www-web-2")]
+              H["Headless Service web<br/>clusterIP: None"] -.->|"DNS: web-0.web, web-1.web, ..."| P0 & P1 & P2
+        - type: code
+          language: yaml
+          title: web.yaml
+          content: |
+            apiVersion: v1
+            kind: Service
+            metadata:
+              name: web
+            spec:
+              clusterIP: None            # headless: DNS returns Pod IPs, no virtual IP
+              selector:
+                app: web
+              ports:
+                - port: 80
+            ---
+            apiVersion: apps/v1
+            kind: StatefulSet
+            metadata:
+              name: web
+            spec:
+              serviceName: web           # the headless Service that names the Pods
+              replicas: 3
+              selector:
+                matchLabels:
+                  app: web
+              template:                  # an ordinary Pod template
+                metadata:
+                  labels:
+                    app: web
+                spec:
+                  containers:
+                    - name: nginx
+                      image: nginx:1.27
+                      volumeMounts:
+                        - name: www      # matches the claim template below
+                          mountPath: /usr/share/nginx/html
+              volumeClaimTemplates:      # one PVC per Pod
+                - metadata:
+                    name: www
+                  spec:
+                    accessModes: ["ReadWriteOnce"]
+                    resources:
+                      requests:
+                        storage: 1Gi
+        - type: terminal_exercise
+          id: create-sts
+          title: "Practice: create the StatefulSet"
+          instructions: |
+            Apply `web.yaml` and run `kubectl get pods` a few times: `web-1` only appears once `web-0` is Ready.
+            Then list the claims the StatefulSet created.
+          commands:
+            - kubectl apply -f web.yaml
+            - kubectl get pods
+            - kubectl rollout status statefulset/web
+            - kubectl get statefulset,pvc
+          checks:
+            - type: statefulset_ready
+              name: web
+              expected: 3
+            - type: statefulset_storage
+              name: web
+        - type: terminal_exercise
+          id: stable-identity
+          title: "Practice: a replacement keeps its identity"
+          instructions: |
+            Write a page that names `web-1` into its volume, delete the Pod, and read the page again from the
+            Pod the StatefulSet creates in its place.
+          commands:
+            - kubectl exec web-1 -- sh -c "echo i-am-web-1 > /usr/share/nginx/html/index.html"
+            - kubectl delete pod web-1
+            - kubectl get pods
+            - kubectl exec web-1 -- cat /usr/share/nginx/html/index.html
+          checks:
+            - type: volume_file
+              claim: www-web-1
+              path: index.html
+              value: i-am-web-1
+            - type: statefulset_ready
+              name: web
+              expected: 3
+        - type: terminal_exercise
+          id: stable-dns
+          title: "Try it: per-Pod DNS"
+          optional: true
+          instructions: |
+            Start a throwaway client Pod and resolve one Pod by name, then the whole headless Service.
+          commands:
+            - kubectl run client --image=busybox -- sleep 3600
+            - kubectl exec client -- nslookup web-0.web
+            - kubectl exec client -- nslookup web
+          checks:
+            - type: pod_running
+              name: client
+        - type: callout
+          variant: warning
+          title: Claims outlive the StatefulSet
+          content: |
+            Scaling down or deleting a StatefulSet **does not delete its claims** (unless you set
+            `persistentVolumeClaimRetentionPolicy`). That protects your data, and it also means storage
+            keeps costing money until you delete the PVCs yourself. Scale back up and each Pod finds its old claim.
+        - type: callout
+          variant: usecase
+          title: Stateful applications are still hard
+          content: |
+            A StatefulSet gives every replica a name and a disk. It doesn't make the application highly
+            available. Replication, failover, backups and schema migrations are the database's job. In production,
+            prefer a managed database or a mature **operator** (CloudNativePG, Strimzi, …) that encodes this
+            operational knowledge, and always test restoring from backups.
+      knowledge_check:
+        - id: q-sts-vs-deploy
+          kind: multi
+          prompt: What does a StatefulSet give you that a Deployment doesn't? (select all that apply)
+          options:
+            - Pod names that stay the same across replacement
+            - A separate PersistentVolumeClaim per replica
+            - Automatic database replication
+            - Ordered, one-at-a-time Pod creation
+          answer: [0, 1, 3]
+          explanation: Replication is the application's responsibility; Kubernetes only provides identity and storage.
+        - id: q-sts-scale
+          kind: single
+          prompt: A StatefulSet `db` with 3 replicas is scaled to 2. Which Pod is removed, and what happens to its claim?
+          options:
+            - db-0 is removed and its claim is deleted
+            - db-2 is removed and its claim is kept
+            - A random Pod is removed and its claim is kept
+          answer: [1]
+        - id: q-headless
+          kind: single
+          prompt: What makes a Service headless?
+          options: ["type: Headless", "clusterIP: None", "No selector", "port: 0"]
+          answer: [1]
+
+challenges:
+  - id: persist-notes
+    title: Keep the notes
+    definition:
+      kind: lab
+      summary: Give a Pod persistent storage and store a file that survives the Pod.
+      description: |
+        A note-taking service runs on `nginx` and keeps its data in `/data`. Right now it would lose everything
+        on the first restart.
+
+        **Task:**
+
+        1. Create a PersistentVolumeClaim named **`notes-data`** that requests **1Gi** with the
+           **ReadWriteOnce** access mode (use the default StorageClass).
+        2. Create a Pod named **`notes`** running `nginx` that mounts the claim at **`/data`**.
+        3. Write a file **`/data/notes.txt`** containing the word **`kubernetes`** from inside the Pod.
+        4. Make sure the claim is Bound and the Pod is Running.
+
+        Write the manifests in the YAML tab. Bonus: delete the Pod, recreate it, and check that the note is still there.
+      lab_template: empty
+      passing_score: 70
+      requirements:
+        - type: pvc_storage
+          name: notes-data
+          value: 1Gi
+        - type: pvc_access_mode
+          name: notes-data
+          value: ReadWriteOnce
+        - type: pvc_bound
+          name: notes-data
+        - type: pod_mounts_pvc
+          name: notes
+          claim: notes-data
+          mount_path: /data
+        - type: pod_running
+          name: notes
+        - type: volume_file
+          claim: notes-data
+          path: notes.txt
+          value: kubernetes
+      hints:
+        - You need two objects, a PersistentVolumeClaim and a Pod, and they can live in the same file separated by `---`.
+        - "The Pod connects to the claim in two places: `spec.volumes[].persistentVolumeClaim.claimName` and `spec.containers[].volumeMounts[]` (same volume `name`, `mountPath: /data`)."
+        - "A claim stays Pending until a Pod uses it. Once the Pod runs, write the file with `kubectl exec notes -- sh -c \"echo kubernetes > /data/notes.txt\"`."
+      solution_notes: |
+        ```yaml
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: notes-data
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: notes
+        spec:
+          containers:
+            - name: app
+              image: nginx
+              volumeMounts:
+                - name: data
+                  mountPath: /data
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: notes-data
+        ```
+        Then: `kubectl exec notes -- sh -c "echo kubernetes > /data/notes.txt"`
+
+  - id: fix-pending-cache
+    title: "Troubleshoot: the cache never starts"
+    definition:
+      kind: lab
+      summary: A Deployment's Pod is stuck in Pending because of its storage. Find out why and fix it.
+      description: |
+        The `cache` Deployment was applied from `cache.yaml` (open it in the YAML tab), but its Pod has been
+        **Pending** ever since. No container has started.
+
+        **Task:** find the cause and fix it so that the claim **`cache-data`** is Bound and every `cache` Pod is
+        Running and Ready. Keep the Deployment's data on the claim `cache-data`.
+
+        Start with `kubectl get pods`, `kubectl describe pod` and `kubectl describe pvc`.
+      lab_template: pending-pvc
+      passing_score: 70
+      requirements:
+        - type: pvc_bound
+          name: cache-data
+        - type: deployment_mounts_pvc
+          name: cache
+          claim: cache-data
+        - type: deployment_healthy
+          name: cache
+      hints:
+        - The Pod's events say it can't be scheduled because of an unbound claim, so look at the claim next.
+        - "`kubectl describe pvc cache-data` names a StorageClass that doesn't exist. Compare it with `kubectl get storageclass`."
+        - "A claim's storage class can't be changed. Delete the claim (nothing is protecting it, because the Pod was never scheduled), fix or remove `storageClassName` in `cache.yaml`, save, and apply the file again."
+      solution_notes: |
+        The claim asks for `storageClassName: fast-ssd`, which doesn't exist, so it stays Pending and the Pod
+        can't be scheduled. Claims are immutable, so recreate it:
+        ```
+        kubectl delete pvc cache-data
+        # edit cache.yaml: remove storageClassName (or set it to standard), save
+        kubectl apply -f cache.yaml
+        ```
+
+  - id: redis-statefulset
+    title: A StatefulSet with storage per replica
+    definition:
+      kind: lab
+      summary: Run three Redis replicas with stable names, stable DNS and a claim each.
+      description: |
+        Your team wants three Redis nodes that can find each other by name and keep their data across restarts.
+
+        **Task:**
+
+        1. Create a **headless** Service named **`redis`** that selects `app: redis` on port **6379**.
+        2. Create a StatefulSet named **`redis`** with **3 replicas** running `redis:7`, using that Service as
+           its `serviceName`.
+        3. Give every replica its own claim from a `volumeClaimTemplates` entry named **`data`** that requests
+           **2Gi** (ReadWriteOnce), mounted at **`/data`**.
+        4. Wait until all three replicas are Ready.
+      lab_template: empty
+      passing_score: 70
+      requirements:
+        - type: service_headless
+          name: redis
+        - type: statefulset_ready
+          name: redis
+          expected: 3
+        - type: statefulset_storage
+          name: redis
+        - type: pvc_storage
+          name: data-redis-2
+          value: 2Gi
+        - type: pod_mounts_pvc
+          name: redis-0
+          claim: data-redis-0
+          mount_path: /data
+      hints:
+        - "Start from two objects in one file: a Service with `clusterIP: None`, and a StatefulSet whose `serviceName` is `redis`."
+        - "The StatefulSet's `selector.matchLabels` must match `template.metadata.labels` (`app: redis`), and the container's volumeMount name must equal the claim template's `metadata.name` (`data`)."
+        - "Pods start one at a time. Use `kubectl rollout status statefulset/redis` to wait, and `kubectl get pvc` to see `data-redis-0`, `data-redis-1` and `data-redis-2`."
+      solution_notes: |
+        ```yaml
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: redis
+        spec:
+          clusterIP: None
+          selector:
+            app: redis
+          ports:
+            - port: 6379
+        ---
+        apiVersion: apps/v1
+        kind: StatefulSet
+        metadata:
+          name: redis
+        spec:
+          serviceName: redis
+          replicas: 3
+          selector:
+            matchLabels:
+              app: redis
+          template:
+            metadata:
+              labels:
+                app: redis
+            spec:
+              containers:
+                - name: redis
+                  image: redis:7
+                  volumeMounts:
+                    - name: data
+                      mountPath: /data
+          volumeClaimTemplates:
+            - metadata:
+                name: data
+              spec:
+                accessModes: ["ReadWriteOnce"]
+                resources:
+                  requests:
+                    storage: 2Gi
+        ```
+
+  - id: storage-lifetimes
+    title: Where does the data go?
+    definition:
+      kind: quiz
+      summary: Predict what happens to data when containers restart, Pods are replaced and claims are deleted.
+      description: |
+        Storage bugs show up at the worst moment: during a rollout, a node drain or a cleanup. Answer these
+        scenario questions to check that you can predict what survives. You need **80%** to pass.
+      passing_score: 80
+      questions:
+        - id: q-replace
+          kind: single
+          prompt: A Deployment's Pod writes uploads to a PersistentVolumeClaim mounted at `/uploads`. A rollout replaces the Pod. What do the new Pod's containers see in `/uploads`?
+          options:
+            - An empty directory, because it's a new Pod
+            - The same files, because the new Pod mounts the same claim and so the same volume
+            - The files, but only if the new Pod lands on the same node by chance
+          answer: [1]
+          explanation: The data lives on the PersistentVolume, not in the Pod. Any Pod that mounts the claim sees it.
+        - id: q-match-lifetime
+          kind: match
+          prompt: Match each location to what it survives.
+          slots: ["Container writable layer", "emptyDir volume", "PersistentVolumeClaim"]
+          options: ["Nothing: lost on container restart", "Container restarts, but not Pod deletion", "Pod deletion and replacement"]
+          matches:
+            "Container writable layer": "Nothing: lost on container restart"
+            "emptyDir volume": "Container restarts, but not Pod deletion"
+            "PersistentVolumeClaim": "Pod deletion and replacement"
+        - id: q-delete-claim
+          kind: single
+          prompt: You run `kubectl delete pvc data` while a running Pod still mounts it. What happens?
+          options:
+            - The volume is deleted immediately and the Pod crashes
+            - The claim stays Terminating until no Pod uses it, then it is deleted
+            - The command is refused
+          answer: [1]
+          explanation: The pvc-protection finalizer keeps an in-use claim until its last Pod is gone.
+        - id: q-retain
+          kind: single
+          prompt: Which reclaim policy keeps a volume and its data after the claim is deleted?
+          options: ["Delete", "Retain", "Recycle"]
+          answer: [1]
+        - id: q-sts-order
+          kind: order
+          prompt: A StatefulSet `db` with 3 replicas is created. Put the events in order.
+          options:
+            - Claim data-db-0 and Pod db-0 are created
+            - db-0 becomes Ready
+            - Claim data-db-1 and Pod db-1 are created
+            - db-1 becomes Ready
+            - Claim data-db-2 and Pod db-2 are created
+          answer: [0, 1, 2, 3, 4]
+        - id: q-sts-delete
+          kind: single
+          prompt: You delete the StatefulSet `db` (default settings) and apply it again. What happens to the data?
+          options:
+            - It is lost, because deleting the StatefulSet deleted its claims
+            - Each new Pod mounts its old claim again (db-0 gets data-db-0, …), so the data is back
+            - The new Pods get fresh empty claims with new names
+          answer: [1]
+          explanation: Claims from volumeClaimTemplates are retained by default, and the names are predictable.
+      hints:
+        - Think about who owns each piece of storage. The container, the Pod or the claim?
+        - Kubernetes protects data by default. Deleting a workload or a busy claim never silently destroys a volume.
+        - StatefulSets do everything in ordinal order and always reuse the claim named `<template>-<statefulset>-<ordinal>`.

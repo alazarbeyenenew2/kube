@@ -74,6 +74,7 @@ var valueFlags = map[string]string{
 	"--limits": "limits", "--requests": "requests", "--tcp": "tcp", "--dry-run": "dry-run",
 	"--grace-period": "grace-period", "--sort-by": "sort-by", "--field-selector": "field-selector",
 	"--context": "context", "--revision": "revision", "--min": "min", "--max": "max", "--cpu-percent": "cpu-percent",
+	"--clusterip": "clusterip",
 }
 
 var boolFlags = map[string]string{
@@ -235,16 +236,33 @@ var resourceAliases = map[string]string{
 	"namespace": "namespaces", "namespaces": "namespaces", "ns": "namespaces",
 	"node": "nodes", "nodes": "nodes", "no": "nodes",
 	"event": "events", "events": "events", "ev": "events",
+	"statefulset": "statefulsets", "statefulsets": "statefulsets", "sts": "statefulsets",
+	"statefulset.apps": "statefulsets", "statefulsets.apps": "statefulsets",
+	"persistentvolumeclaim": "persistentvolumeclaims", "persistentvolumeclaims": "persistentvolumeclaims", "pvc": "persistentvolumeclaims",
+	"persistentvolume": "persistentvolumes", "persistentvolumes": "persistentvolumes", "pv": "persistentvolumes",
+	"storageclass": "storageclasses", "storageclasses": "storageclasses", "sc": "storageclasses",
+	"storageclass.storage.k8s.io": "storageclasses", "storageclasses.storage.k8s.io": "storageclasses",
 	"all": "all",
 }
+
+// resourceForKind maps a manifest kind to its canonical plural resource.
+var resourceForKind = map[string]string{
+	"Pod": "pods", "Deployment": "deployments", "Service": "services", "ConfigMap": "configmaps", "Secret": "secrets",
+	"Namespace": "namespaces", "StatefulSet": "statefulsets", "PersistentVolumeClaim": "persistentvolumeclaims",
+	"PersistentVolume": "persistentvolumes", "StorageClass": "storageclasses",
+}
+
+// clusterScoped resources have no namespace.
+var clusterScoped = map[string]bool{"nodes": true, "namespaces": true, "persistentvolumes": true, "storageclasses": true}
 
 var kindOf = map[string]string{
 	"pods": "Pod", "deployments": "Deployment", "replicasets": "ReplicaSet", "services": "Service",
 	"configmaps": "ConfigMap", "secrets": "Secret", "namespaces": "Namespace", "nodes": "Node",
-	"endpoints": "Endpoints", "events": "Event",
+	"endpoints": "Endpoints", "events": "Event", "statefulsets": "StatefulSet", "persistentvolumeclaims": "PersistentVolumeClaim",
+	"persistentvolumes": "PersistentVolume", "storageclasses": "StorageClass",
 }
 
-var groupSuffix = map[string]string{"deployments": ".apps", "replicasets": ".apps"}
+var groupSuffix = map[string]string{"deployments": ".apps", "replicasets": ".apps", "statefulsets": ".apps", "storageclasses": ".storage.k8s.io"}
 
 func singular(res string) string {
 	return strings.ToLower(kindOf[res])
@@ -285,5 +303,5 @@ func splitTypeName(pos []string) (string, []string, error) {
 }
 
 func unknownResource(t string) error {
-	return fmt.Errorf("error: the server doesn't have a resource type %q\nSupported in this simulator: pods, deployments, replicasets, services, endpoints, configmaps, secrets, namespaces, nodes, events", t)
+	return fmt.Errorf("error: the server doesn't have a resource type %q\nSupported in this simulator: pods, deployments, replicasets, statefulsets, services, endpoints, configmaps, secrets,\npersistentvolumeclaims (pvc), persistentvolumes (pv), storageclasses (sc), namespaces, nodes, events", t)
 }

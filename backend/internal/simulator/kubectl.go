@@ -46,7 +46,11 @@ func (c *Cluster) Execute(line string) Result {
 	}
 	tokens, err := Tokenize(line)
 	if err != nil {
-		return Result{Output: "error: " + err.Error(), Error: true}
+		msg := "error: " + err.Error()
+		if strings.Contains(line, " exec ") && strings.ContainsAny(line, "><&") {
+			msg += "\nTip: to redirect or chain inside the container, wrap the command in sh -c, e.g.\n  kubectl exec POD -- sh -c \"echo hello > /data/hello.txt\""
+		}
+		return Result{Output: msg, Error: true}
 	}
 	if len(tokens) == 0 {
 		return Result{}
@@ -229,7 +233,7 @@ func (c *Cluster) cmdGet(a *Args) (string, error) {
 	}
 	if res == "all" {
 		sections := []string{}
-		for _, r := range []string{"pods", "services", "deployments", "replicasets"} {
+		for _, r := range []string{"pods", "services", "deployments", "replicasets", "statefulsets"} {
 			out, _, err := c.listResource(r, ns, all, nil, output, a, sel, true)
 			if err != nil {
 				return "", err
@@ -270,12 +274,26 @@ func (c *Cluster) listResource(res, ns string, all bool, names []string, output 
 	if all {
 		nsFilter = ""
 	}
-	if res != "nodes" && res != "namespaces" && !all {
+	if !clusterScoped[res] && !all {
 		if err := c.requireNamespace(ns); err != nil && len(names) > 0 {
 			return "", 0, err
 		}
 	}
+	if clusterScoped[res] {
+		all = false
+	}
 	switch res {
+	case "persistentvolumeclaims", "persistentvolumes", "storageclasses":
+		headers, wideHeaders, rows = c.storageRows(res, nsFilter)
+	case "statefulsets":
+		headers = []string{"NAME", "READY", "AGE"}
+		wideHeaders = []string{"CONTAINERS", "IMAGES"}
+		for _, s := range c.StatefulSetsIn(nsFilter) {
+			ctrs, imgs := containerSummary(s.Spec.Template.Spec)
+			rows = append(rows, row{s.Metadata.Namespace, s.Metadata.Name,
+				[]string{s.Metadata.Name, fmt.Sprintf("%d/%d", s.Status.ReadyReplicas, s.Spec.Replicas), c.age(s.Metadata.CreationTimestamp)},
+				[]string{ctrs, imgs}, s.Metadata.Labels, c.StatefulSetManifest(s)})
+		}
 	case "pods":
 		headers = []string{"NAME", "READY", "STATUS", "RESTARTS", "AGE"}
 		wideHeaders = []string{"IP", "NODE", "NOMINATED NODE", "READINESS GATES"}
@@ -451,7 +469,7 @@ func (c *Cluster) listResource(res, ns string, all bool, names []string, output 
 	if output == "wide" {
 		hdr = append(hdr, wideHeaders...)
 	}
-	showNS := all && res != "nodes" && res != "namespaces"
+	showNS := all && !clusterScoped[res]
 	if showNS {
 		hdr = append([]string{"NAMESPACE"}, hdr...)
 	}
@@ -541,8 +559,18 @@ func (c *Cluster) cmdLogs(a *Args) (string, error) {
 			if len(pods) > 1 {
 				prefix = fmt.Sprintf("Found %d pods, using pod/%s\n", len(pods), p.Metadata.Name)
 			}
+		case "statefulsets":
+			s := c.StatefulSet(ns, name)
+			if s == nil {
+				return "", notFound(res, name)
+			}
+			pods := c.StatefulSetPods(s)
+			if len(pods) == 0 {
+				return "", errf("error: timed out waiting for the condition (no pods for statefulset %s)", name)
+			}
+			p = pods[0]
 		default:
-			return "", errf("error: cannot get logs for %s in the simulator; use a pod or deployment", t)
+			return "", errf("error: cannot get logs for %s in the simulator; use a pod, deployment or statefulset", t)
 		}
 		if p == nil {
 			return "", notFound("pods", name)

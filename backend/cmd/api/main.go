@@ -71,6 +71,14 @@ func run(cfg platform.Config, seed *content.Seed) error {
 		}
 		if seeded {
 			slog.Info("seeded course content", "modules", len(seed.Modules))
+		} else {
+			filled, err := st.SeedNewModules(ctx, seed)
+			if err != nil {
+				return err
+			}
+			if len(filled) > 0 {
+				slog.Info("added new course content to placeholder modules", "modules", filled)
+			}
 		}
 	}
 	if cfg.AdminEmail != "" {

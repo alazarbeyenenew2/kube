@@ -3,7 +3,7 @@ import type { ClusterView } from '../../types/api'
 import type { TermLine } from '../../hooks/useLab'
 
 const VERBS = ['get', 'describe', 'logs', 'exec', 'explain', 'run', 'create', 'apply', 'delete', 'expose', 'scale', 'set', 'rollout', 'label', 'annotate', 'api-resources', 'version', 'cluster-info', 'config']
-const RESOURCES = ['pods', 'deployments', 'replicasets', 'services', 'endpoints', 'configmaps', 'secrets', 'namespaces', 'nodes', 'events', 'all']
+const RESOURCES = ['pods', 'deployments', 'replicasets', 'statefulsets', 'services', 'endpoints', 'configmaps', 'secrets', 'pvc', 'pv', 'storageclasses', 'namespaces', 'nodes', 'events', 'all']
 
 /** Suggests completions for the last word of the input from known verbs, resources and object names. */
 export function complete(input: string, view: ClusterView | null): string[] {
@@ -23,7 +23,11 @@ export function complete(input: string, view: ClusterView | null): string[] {
     else if (/^(cm|configmap|configmaps)$/.test(res)) pool = view.configMaps.map((c) => c.name)
     else if (/^(secret|secrets)$/.test(res)) pool = view.secrets.map((c) => c.name)
     else if (/^(no|node|nodes)$/.test(res)) pool = view.nodes.map((n) => n.name)
-    else pool = [...view.deployments.map((d) => `deployment/${d.name}`), ...view.pods.map((p) => p.name)]
+    else if (/^(sts|statefulset|statefulsets)$/.test(res)) pool = (view.statefulSets ?? []).map((s) => s.name)
+    else if (/^(pvc|persistentvolumeclaims?)$/.test(res)) pool = (view.persistentVolumeClaims ?? []).map((c) => c.name)
+    else if (/^(pv|persistentvolumes?)$/.test(res)) pool = (view.persistentVolumes ?? []).map((v) => v.name)
+    else if (/^(sc|storageclass|storageclasses)$/.test(res)) pool = (view.storageClasses ?? []).map((s) => s.name)
+    else pool = [...view.deployments.map((d) => `deployment/${d.name}`), ...(view.statefulSets ?? []).map((s) => `statefulset/${s.name}`), ...view.pods.map((p) => p.name)]
   }
   return pool.filter((p) => p.startsWith(word) && p !== word)
 }

@@ -17,22 +17,26 @@ const (
 // Cluster is the complete virtual cluster state. It is serialisable so a lab
 // session can be persisted and restored after a browser refresh.
 type Cluster struct {
-	Tick             int64                  `json:"tick"`
-	Seq              int64                  `json:"seq"`
-	CurrentNamespace string                 `json:"currentNamespace"`
-	Nodes            []*Node                `json:"nodes"`
-	Namespaces       map[string]*Namespace  `json:"namespaces"`
-	Pods             map[string]*Pod        `json:"pods"`
-	Deployments      map[string]*Deployment `json:"deployments"`
-	ReplicaSets      map[string]*ReplicaSet `json:"replicaSets"`
-	Services         map[string]*Service    `json:"services"`
-	ConfigMaps       map[string]*ConfigMap  `json:"configMaps"`
-	Secrets          map[string]*Secret     `json:"secrets"`
-	Events           []Event                `json:"events"`
-	Files            map[string]string      `json:"files"`
-	ServiceIPCounter int                    `json:"serviceIPCounter"`
-	NodePortCounter  int                    `json:"nodePortCounter"`
-	CommandCount     int                    `json:"commandCount"`
+	Tick                   int64                             `json:"tick"`
+	Seq                    int64                             `json:"seq"`
+	CurrentNamespace       string                            `json:"currentNamespace"`
+	Nodes                  []*Node                           `json:"nodes"`
+	Namespaces             map[string]*Namespace             `json:"namespaces"`
+	Pods                   map[string]*Pod                   `json:"pods"`
+	Deployments            map[string]*Deployment            `json:"deployments"`
+	ReplicaSets            map[string]*ReplicaSet            `json:"replicaSets"`
+	Services               map[string]*Service               `json:"services"`
+	ConfigMaps             map[string]*ConfigMap             `json:"configMaps"`
+	Secrets                map[string]*Secret                `json:"secrets"`
+	StatefulSets           map[string]*StatefulSet           `json:"statefulSets"`
+	PersistentVolumeClaims map[string]*PersistentVolumeClaim `json:"persistentVolumeClaims"`
+	PersistentVolumes      map[string]*PersistentVolume      `json:"persistentVolumes"`
+	StorageClasses         map[string]*StorageClass          `json:"storageClasses"`
+	Events                 []Event                           `json:"events"`
+	Files                  map[string]string                 `json:"files"`
+	ServiceIPCounter       int                               `json:"serviceIPCounter"`
+	NodePortCounter        int                               `json:"nodePortCounter"`
+	CommandCount           int                               `json:"commandCount"`
 
 	now func() time.Time
 }
@@ -41,18 +45,22 @@ type Cluster struct {
 // the standard namespaces.
 func NewCluster() *Cluster {
 	c := &Cluster{
-		CurrentNamespace: "default",
-		Namespaces:       map[string]*Namespace{},
-		Pods:             map[string]*Pod{},
-		Deployments:      map[string]*Deployment{},
-		ReplicaSets:      map[string]*ReplicaSet{},
-		Services:         map[string]*Service{},
-		ConfigMaps:       map[string]*ConfigMap{},
-		Secrets:          map[string]*Secret{},
-		Files:            map[string]string{},
-		ServiceIPCounter: 1,
-		NodePortCounter:  30000,
-		now:              time.Now,
+		CurrentNamespace:       "default",
+		Namespaces:             map[string]*Namespace{},
+		Pods:                   map[string]*Pod{},
+		Deployments:            map[string]*Deployment{},
+		ReplicaSets:            map[string]*ReplicaSet{},
+		Services:               map[string]*Service{},
+		ConfigMaps:             map[string]*ConfigMap{},
+		Secrets:                map[string]*Secret{},
+		Files:                  map[string]string{},
+		StatefulSets:           map[string]*StatefulSet{},
+		PersistentVolumeClaims: map[string]*PersistentVolumeClaim{},
+		PersistentVolumes:      map[string]*PersistentVolume{},
+		StorageClasses:         map[string]*StorageClass{},
+		ServiceIPCounter:       1,
+		NodePortCounter:        30000,
+		now:                    time.Now,
 	}
 	start := c.now().Add(-72 * time.Hour)
 	c.Nodes = []*Node{
@@ -77,6 +85,7 @@ func NewCluster() *Cluster {
 	svc.Spec.ClusterIP = "10.96.0.1"
 	svc.Spec.Ports = []ServicePort{{Name: "https", Protocol: "TCP", Port: 443, TargetPort: 6443}}
 	c.Services[key("default", "kubernetes")] = svc
+	c.addDefaultStorageClass(start)
 	return c
 }
 
@@ -89,6 +98,20 @@ func Load(data []byte) (*Cluster, error) {
 	c.now = time.Now
 	if c.Files == nil {
 		c.Files = map[string]string{}
+	}
+	// Snapshots saved before storage support was added have no storage state.
+	if c.StatefulSets == nil {
+		c.StatefulSets = map[string]*StatefulSet{}
+	}
+	if c.PersistentVolumeClaims == nil {
+		c.PersistentVolumeClaims = map[string]*PersistentVolumeClaim{}
+	}
+	if c.PersistentVolumes == nil {
+		c.PersistentVolumes = map[string]*PersistentVolume{}
+	}
+	if c.StorageClasses == nil {
+		c.StorageClasses = map[string]*StorageClass{}
+		c.addDefaultStorageClass(c.now().Add(-72 * time.Hour))
 	}
 	return c, nil
 }
@@ -133,7 +156,8 @@ func (c *Cluster) newMeta(ns, name string) ObjectMeta {
 }
 
 func (c *Cluster) objectCount() int {
-	return len(c.Pods) + len(c.Deployments) + len(c.ReplicaSets) + len(c.Services) + len(c.ConfigMaps) + len(c.Secrets) + len(c.Namespaces)
+	return len(c.Pods) + len(c.Deployments) + len(c.ReplicaSets) + len(c.Services) + len(c.ConfigMaps) + len(c.Secrets) + len(c.Namespaces) +
+		len(c.StatefulSets) + len(c.PersistentVolumeClaims) + len(c.PersistentVolumes) + len(c.StorageClasses)
 }
 
 func (c *Cluster) checkCapacity() error {

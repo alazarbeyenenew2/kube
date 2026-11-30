@@ -50,11 +50,11 @@ func (c *Cluster) eventsFor(w *descWriter, ns, kind, name string) {
 			if e.Count > 1 {
 				age = fmt.Sprintf("%s (x%d)", age, e.Count)
 			}
-			rows = append(rows, []string{"  " + e.Type, e.Reason, age, eventSource(e.Reason), e.Message})
+			rows = append(rows, []string{"  " + e.Type, e.Reason, age, eventSource(e.Kind, e.Reason), e.Message})
 		}
 	}
 	if len(rows) == 0 {
-		w.line(0, "Events:            <none>")
+		w.kv(0, "Events", "<none>")
 		return
 	}
 	w.line(0, "Events:")
@@ -65,7 +65,19 @@ func (c *Cluster) eventsFor(w *descWriter, ns, kind, name string) {
 	w.b.WriteString("\n")
 }
 
-func eventSource(reason string) string {
+func eventSource(kind, reason string) string {
+	switch kind {
+	case "StatefulSet":
+		return "statefulset-controller"
+	case "PersistentVolumeClaim", "PersistentVolume":
+		if reason == "Provisioning" || reason == "ProvisioningSucceeded" {
+			return localPathProvisioner + "_local-path-provisioner"
+		}
+		if reason == "FileSystemResizeSuccessful" {
+			return "kubelet"
+		}
+		return "persistentvolume-controller"
+	}
 	switch reason {
 	case "Scheduled", "FailedScheduling":
 		return "default-scheduler"
@@ -113,6 +125,14 @@ func (c *Cluster) cmdDescribe(a *Args) (string, error) {
 			s, err = c.describeSecret(ns, name)
 		case "nodes":
 			s, err = c.describeNode(name)
+		case "statefulsets":
+			s, err = c.describeStatefulSet(ns, name)
+		case "persistentvolumeclaims":
+			s, err = c.describePVC(ns, name)
+		case "persistentvolumes":
+			s, err = c.describePV(name)
+		case "storageclasses":
+			s, err = c.describeStorageClass(name)
 		case "namespaces":
 			if !c.namespaceExists(name) {
 				err = notFound(res, name)
@@ -241,6 +261,10 @@ func (c *Cluster) describeContainers(w *descWriter, spec PodSpec, statuses []Con
 			case v.Secret != nil:
 				w.kv(2, "Type", "Secret (a volume populated by a Secret)")
 				w.kv(2, "SecretName", v.Secret.SecretName)
+			case v.PersistentVolumeClaim != nil:
+				w.kv(2, "Type", "PersistentVolumeClaim (a reference to a PersistentVolumeClaim in the same namespace)")
+				w.kv(2, "ClaimName", v.PersistentVolumeClaim.ClaimName)
+				w.kv(2, "ReadOnly", boolStr(v.PersistentVolumeClaim.ReadOnly))
 			default:
 				w.kv(2, "Type", "EmptyDir (a temporary directory that shares a pod's lifetime)")
 			}

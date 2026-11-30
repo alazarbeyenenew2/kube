@@ -83,9 +83,10 @@ var (
 		"nodeName":           sString,
 		"serviceAccountName": sString, "dnsPolicy": sAny, "schedulerName": sAny, "terminationGracePeriodSeconds": sAny,
 		"volumes": list(obj([]string{"name"}, map[string]*schema{"name": sString,
-			"configMap": obj([]string{"name"}, map[string]*schema{"name": sString}),
-			"secret":    obj([]string{"secretName"}, map[string]*schema{"secretName": sString}),
-			"emptyDir":  sEmptyObj})),
+			"configMap":             obj([]string{"name"}, map[string]*schema{"name": sString}),
+			"secret":                obj([]string{"secretName"}, map[string]*schema{"secretName": sString}),
+			"emptyDir":              obj(nil, map[string]*schema{"medium": sString, "sizeLimit": sString}),
+			"persistentVolumeClaim": obj([]string{"claimName"}, map[string]*schema{"claimName": sString, "readOnly": sBool})})),
 	})
 	sSelector   = obj([]string{"matchLabels"}, map[string]*schema{"matchLabels": sStrMap})
 	sTemplate   = obj([]string{"metadata", "spec"}, map[string]*schema{"metadata": sTmplMeta, "spec": sPodSpec})
@@ -98,6 +99,36 @@ var (
 		"type":     {t: tString, enum: []string{"ClusterIP", "NodePort", "LoadBalancer"}},
 		"selector": sStrMap, "clusterIP": sAny, "clusterIPs": sAny, "ipFamilies": sAny, "ipFamilyPolicy": sAny, "sessionAffinity": sAny, "internalTrafficPolicy": sAny,
 		"ports": list(obj([]string{"port"}, map[string]*schema{"name": sString, "port": sInt, "targetPort": sInt, "nodePort": sInt, "protocol": sProtocol})),
+	})
+	sAccessModes = list(&schema{t: tString, enum: []string{"ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"}})
+	sClaimSpec   = obj([]string{"accessModes", "resources"}, map[string]*schema{
+		"accessModes":      sAccessModes,
+		"resources":        obj([]string{"requests"}, map[string]*schema{"requests": obj([]string{"storage"}, map[string]*schema{"storage": sString}), "limits": sAny}),
+		"storageClassName": sString, "volumeName": sString,
+		"volumeMode": {t: tString, enum: []string{"Filesystem"}},
+	})
+	sPVSpec = obj([]string{"capacity", "accessModes"}, map[string]*schema{
+		"capacity":                      obj([]string{"storage"}, map[string]*schema{"storage": sString}),
+		"accessModes":                   sAccessModes,
+		"persistentVolumeReclaimPolicy": {t: tString, enum: []string{"Retain", "Delete"}},
+		"storageClassName":              sString,
+		"volumeMode":                    {t: tString, enum: []string{"Filesystem"}},
+		"hostPath":                      obj([]string{"path"}, map[string]*schema{"path": sString, "type": sString}),
+		"local":                         obj([]string{"path"}, map[string]*schema{"path": sString}),
+		"claimRef":                      obj([]string{"name"}, map[string]*schema{"name": sString, "namespace": sString, "kind": sAny, "apiVersion": sAny, "uid": sAny, "resourceVersion": sAny}),
+		"nodeAffinity":                  sAny, "mountOptions": sAny,
+	})
+	sStatefulSetSpec = obj([]string{"selector", "template"}, map[string]*schema{
+		"replicas": sInt, "serviceName": sString, "selector": sSelector, "template": sTemplate,
+		"volumeClaimTemplates": list(obj([]string{"metadata", "spec"}, map[string]*schema{
+			"apiVersion": sAny, "kind": sAny,
+			"metadata": obj([]string{"name"}, map[string]*schema{"name": sString, "labels": sStrMap, "annotations": sStrMap, "creationTimestamp": sAny}),
+			"spec":     sClaimSpec, "status": sAny})),
+		"podManagementPolicy": {t: tString, enum: []string{"OrderedReady", "Parallel"}},
+		"updateStrategy": obj(nil, map[string]*schema{"type": {t: tString, enum: []string{"RollingUpdate", "OnDelete"}},
+			"rollingUpdate": obj(nil, map[string]*schema{"partition": sInt, "maxUnavailable": sAny})}),
+		"persistentVolumeClaimRetentionPolicy": obj(nil, map[string]*schema{"whenDeleted": {t: tString, enum: []string{"Retain", "Delete"}}, "whenScaled": {t: tString, enum: []string{"Retain", "Delete"}}}),
+		"minReadySeconds":                      sInt, "revisionHistoryLimit": sInt, "ordinals": sAny,
 	})
 )
 
@@ -113,7 +144,13 @@ var kindSchemas = map[string]kindSchema{
 	"ConfigMap":  {"v1", obj([]string{"apiVersion", "kind", "metadata"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "data": sStrMap})},
 	"Secret": {"v1", obj([]string{"apiVersion", "kind", "metadata"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata,
 		"type": sString, "data": sStrMap, "stringData": sStrMap})},
-	"Namespace": {"v1", obj([]string{"apiVersion", "kind", "metadata"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "spec": sAny, "status": sAny})},
+	"Namespace":             {"v1", obj([]string{"apiVersion", "kind", "metadata"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "spec": sAny, "status": sAny})},
+	"StatefulSet":           {"apps/v1", obj([]string{"apiVersion", "kind", "metadata", "spec"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "spec": sStatefulSetSpec, "status": sAny})},
+	"PersistentVolumeClaim": {"v1", obj([]string{"apiVersion", "kind", "metadata", "spec"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "spec": sClaimSpec, "status": sAny})},
+	"PersistentVolume":      {"v1", obj([]string{"apiVersion", "kind", "metadata", "spec"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata, "spec": sPVSpec, "status": sAny})},
+	"StorageClass": {"storage.k8s.io/v1", obj([]string{"apiVersion", "kind", "metadata", "provisioner"}, map[string]*schema{"apiVersion": sString, "kind": sString, "metadata": sMetadata,
+		"provisioner": sString, "reclaimPolicy": {t: tString, enum: []string{"Delete", "Retain"}}, "volumeBindingMode": {t: tString, enum: []string{"Immediate", "WaitForFirstConsumer"}},
+		"allowVolumeExpansion": sBool, "parameters": sStrMap, "mountOptions": sAny, "allowedTopologies": sAny})},
 }
 
 // ValidationError is a line-level manifest problem.
@@ -168,7 +205,7 @@ func suggest(name string, fields map[string]*schema) string {
 var knownButUnsupported = map[string]string{
 	"nodeSelector": "nodeSelector", "affinity": "affinity", "tolerations": "tolerations", "initContainers": "init containers",
 	"securityContext": "security contexts (covered in the RBAC & security module)", "hostNetwork": "host networking",
-	"persistentVolumeClaim": "PersistentVolumeClaims (covered in the storage module)", "hostPath": "hostPath volumes",
+	"hostPath":              "hostPath volumes in Pods (use a PersistentVolume with hostPath instead)",
 	"externalTrafficPolicy": "externalTrafficPolicy", "sessionAffinity": "sessionAffinity", "clusterIP": "setting clusterIP explicitly",
 }
 
@@ -421,9 +458,10 @@ type deployYAML struct {
 type serviceYAML struct {
 	Metadata ObjectMeta `yaml:"metadata"`
 	Spec     struct {
-		Type     string            `yaml:"type"`
-		Selector map[string]string `yaml:"selector"`
-		Ports    []ServicePort     `yaml:"ports"`
+		ClusterIP string            `yaml:"clusterIP"`
+		Type      string            `yaml:"type"`
+		Selector  map[string]string `yaml:"selector"`
+		Ports     []ServicePort     `yaml:"ports"`
 	} `yaml:"spec"`
 }
 
@@ -439,7 +477,22 @@ type dataYAML struct {
 	StringData map[string]string `yaml:"stringData"`
 }
 
-func semanticPodSpec(s *PodSpec, prefix string) error {
+// semanticPodSpec checks a Pod spec; extraVolumes are volume names provided
+// elsewhere (a StatefulSet's volumeClaimTemplates).
+func semanticPodSpec(s *PodSpec, prefix string, extraVolumes ...string) error {
+	vols := map[string]bool{}
+	for _, v := range extraVolumes {
+		vols[v] = true
+	}
+	for i, v := range s.Volumes {
+		if vols[v.Name] {
+			return errf("%s.volumes[%d].name: Duplicate value: %q", prefix, i, v.Name)
+		}
+		vols[v.Name] = true
+		if v.PersistentVolumeClaim != nil && strings.TrimSpace(v.PersistentVolumeClaim.ClaimName) == "" {
+			return errf("%s.volumes[%d].persistentVolumeClaim.claimName: Required value", prefix, i)
+		}
+	}
 	names := map[string]bool{}
 	for i, ct := range s.Containers {
 		if err := validateName("container", ct.Name); err != nil {
@@ -471,13 +524,7 @@ func semanticPodSpec(s *PodSpec, prefix string) error {
 			return err
 		}
 		for _, m := range ct.VolumeMounts {
-			found := false
-			for _, v := range s.Volumes {
-				if v.Name == m.Name {
-					found = true
-				}
-			}
-			if !found {
+			if !vols[m.Name] {
 				return errf("%s.containers[%d].volumeMounts.name: Not found: %q (declare it under spec.volumes)", prefix, i, m.Name)
 			}
 		}
@@ -500,7 +547,7 @@ func semanticPodSpec(s *PodSpec, prefix string) error {
 }
 
 func (c *Cluster) objectNamespace(o ParsedObject, flagNS string, explicit bool) (string, error) {
-	if o.Kind == "Namespace" {
+	if clusterScoped[resourceForKind[o.Kind]] {
 		return "", nil
 	}
 	ns := o.Namespace
@@ -517,7 +564,7 @@ func (c *Cluster) objectNamespace(o ParsedObject, flagNS string, explicit bool) 
 
 // ApplyObject creates or updates one object; mode is "apply" or "create".
 func (c *Cluster) applyObject(o ParsedObject, ns, mode string) (string, error) {
-	res := map[string]string{"Pod": "pods", "Deployment": "deployments", "Service": "services", "ConfigMap": "configmaps", "Secret": "secrets", "Namespace": "namespaces"}[o.Kind]
+	res := resourceForKind[o.Kind]
 	if err := validateName(o.Kind, o.Name); err != nil {
 		return "", err
 	}
@@ -532,6 +579,14 @@ func (c *Cluster) applyObject(o ParsedObject, ns, mode string) (string, error) {
 		}
 	}
 	switch o.Kind {
+	case "PersistentVolumeClaim":
+		return c.applyPVC(o, ns, ref, exists)
+	case "PersistentVolume":
+		return c.applyPV(o, ref, exists)
+	case "StorageClass":
+		return c.applyStorageClass(o, ref, exists)
+	case "StatefulSet":
+		return c.applyStatefulSet(o, ns, ref, exists)
 	case "Namespace":
 		if exists {
 			return ref + " unchanged", nil
@@ -572,6 +627,9 @@ func (c *Cluster) applyObject(o ParsedObject, ns, mode string) (string, error) {
 				if p.Spec.Containers[i].Image != want.Containers[i].Image {
 					p.Spec.Containers[i].Image = want.Containers[i].Image
 					p.Status.ContainerStatuses[i] = ContainerStatus{Name: p.Spec.Containers[i].Name, Image: want.Containers[i].Image, State: "waiting", Reason: "ContainerCreating"}
+					if p.FS != nil {
+						delete(p.FS.Layers, p.Spec.Containers[i].Name) // a new container starts from the image
+					}
 					p.Status.StartedTick = c.Tick
 					c.event(ns, "Normal", "Killing", "Pod", o.Name, "Container "+p.Spec.Containers[i].Name+" definition changed, will be restarted")
 				}
@@ -645,6 +703,10 @@ func (c *Cluster) applyObject(o ParsedObject, ns, mode string) (string, error) {
 			return "", errf("error: %v", err)
 		}
 		typ := orDefault(sy.Spec.Type, "ClusterIP")
+		headless := sy.Spec.ClusterIP == "None"
+		if headless && typ != "ClusterIP" {
+			return "", errf("The Service %q is invalid: spec.clusterIP: Invalid value: \"None\": may only be set to \"None\" for ClusterIP Services", o.Name)
+		}
 		for i, p := range sy.Spec.Ports {
 			if p.Port < 1 || p.Port > 65535 {
 				return "", errf("The Service %q is invalid: spec.ports[%d].port: Invalid value: %d: must be between 1 and 65535", o.Name, i, p.Port)
@@ -664,6 +726,9 @@ func (c *Cluster) applyObject(o ParsedObject, ns, mode string) (string, error) {
 		}
 		if exists {
 			s := c.Service(ns, o.Name)
+			if (s.Spec.ClusterIP == "None") != headless {
+				return "", errf("The Service %q is invalid: spec.clusterIPs[0]: Invalid value: []string{%q}: may not change once set\nTip: delete the Service and create it again to switch between headless and normal.", o.Name, orDefault(sy.Spec.ClusterIP, "<auto>"))
+			}
 			if s.Spec.Type == typ && reflect.DeepEqual(s.Spec.Selector, sy.Spec.Selector) && portsEqual(s.Spec.Ports, sy.Spec.Ports) && reflect.DeepEqual(s.Metadata.Labels, sy.Metadata.Labels) {
 				return ref + " unchanged", nil
 			}
@@ -675,6 +740,9 @@ func (c *Cluster) applyObject(o ParsedObject, ns, mode string) (string, error) {
 		s := &Service{Metadata: c.newMeta(ns, o.Name)}
 		s.Metadata.Labels = sy.Metadata.Labels
 		s.Spec.Type, s.Spec.Selector, s.Spec.Ports = typ, sy.Spec.Selector, sy.Spec.Ports
+		if headless {
+			s.Spec.ClusterIP = "None"
+		}
 		c.assignServiceIPs(s)
 		c.Services[key(ns, o.Name)] = s
 		return ref + " created", nil
@@ -836,7 +904,7 @@ func (c *Cluster) applyFiles(a *Args, mode string) (string, error) {
 	if dry {
 		lines := []string{}
 		for _, it := range items {
-			lines = append(lines, resourceRef(map[string]string{"Pod": "pods", "Deployment": "deployments", "Service": "services", "ConfigMap": "configmaps", "Secret": "secrets", "Namespace": "namespaces"}[it.o.Kind], it.o.Name)+" validated (dry run)")
+			lines = append(lines, resourceRef(resourceForKind[it.o.Kind], it.o.Name)+" validated (dry run)")
 		}
 		return strings.Join(lines, "\n"), nil
 	}
@@ -873,7 +941,7 @@ func (c *Cluster) deleteFiles(a *Args) (string, error) {
 		}
 		for i := len(objs) - 1; i >= 0; i-- {
 			o := objs[i]
-			res := map[string]string{"Pod": "pods", "Deployment": "deployments", "Service": "services", "ConfigMap": "configmaps", "Secret": "secrets", "Namespace": "namespaces"}[o.Kind]
+			res := resourceForKind[o.Kind]
 			ns := orDefault(o.Namespace, flagNS)
 			msg, err := c.deleteOne(res, ns, o.Name)
 			if err != nil {

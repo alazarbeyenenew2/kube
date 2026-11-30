@@ -306,3 +306,70 @@ func (s *Store) SeedIfEmpty(ctx context.Context, seed *content.Seed) (bool, erro
 	}
 	return true, tx.Commit(ctx)
 }
+
+// SeedNewModules fills in modules that the database still holds as empty
+// "coming soon" placeholders but that the embedded seed now ships in full, so
+// new course content reaches installs that were seeded by an older release.
+// A module an admin has added content to, published content in, marked as
+// available, or deleted is never touched; existing titles and summaries are
+// kept. It returns the IDs of the modules it filled.
+func (s *Store) SeedNewModules(ctx context.Context, seed *content.Seed) ([]string, error) {
+	filled := []string{}
+	for _, m := range seed.Modules {
+		if m.Meta.ComingSoon || len(m.Lessons)+len(m.Challenges) == 0 {
+			continue
+		}
+		ok, err := s.fillPlaceholder(ctx, m)
+		if err != nil {
+			return filled, fmt.Errorf("module %s: %w", m.ID, err)
+		}
+		if ok {
+			filled = append(filled, m.ID)
+		}
+	}
+	return filled, nil
+}
+
+func (s *Store) fillPlaceholder(ctx context.Context, m content.SeedModule) (bool, error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	var comingSoon bool
+	// Lock the row so concurrent starts (several replicas) fill it only once.
+	err = tx.QueryRow(ctx, `SELECT coming_soon FROM modules WHERE id=$1 FOR UPDATE`, m.ID).Scan(&comingSoon)
+	if err == pgx.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var items int
+	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM lessons WHERE module_id=$1) + (SELECT count(*) FROM challenges WHERE module_id=$1)`, m.ID).Scan(&items); err != nil {
+		return false, err
+	}
+	if !comingSoon || items > 0 {
+		return false, nil
+	}
+	planned, _ := json.Marshal(m.Meta.Planned)
+	if _, err := tx.Exec(ctx, `UPDATE modules SET coming_soon=false, planned=$2, updated_at=now() WHERE id=$1`, m.ID, planned); err != nil {
+		return false, err
+	}
+	for li, l := range m.Lessons {
+		body, _ := json.Marshal(l.Body)
+		// An ID already used elsewhere (e.g. by an admin) wins over the seed.
+		if _, err := tx.Exec(ctx, `INSERT INTO lessons (id, module_id, position, title, est_minutes, body, published) VALUES ($1,$2,$3,$4,$5,$6,true) ON CONFLICT (id) DO NOTHING`,
+			l.ID, m.ID, li, l.Title, l.EstMinutes, body); err != nil {
+			return false, fmt.Errorf("lesson %s: %w", l.ID, err)
+		}
+	}
+	for ci, ch := range m.Challenges {
+		body, _ := json.Marshal(ch.Definition)
+		if _, err := tx.Exec(ctx, `INSERT INTO challenges (id, module_id, position, title, body, published) VALUES ($1,$2,$3,$4,$5,true) ON CONFLICT (id) DO NOTHING`,
+			ch.ID, m.ID, ci, ch.Title, body); err != nil {
+			return false, fmt.Errorf("challenge %s: %w", ch.ID, err)
+		}
+	}
+	return true, tx.Commit(ctx)
+}

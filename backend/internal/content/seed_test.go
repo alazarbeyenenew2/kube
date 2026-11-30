@@ -13,15 +13,22 @@ type step struct {
 	cmd      string
 	file     string
 	contents string
+	settle   bool // let the cluster converge (the learner waiting a moment)
 }
 
 func c(cmd string) step { return step{cmd: cmd} }
+
+func settle() step { return step{settle: true} }
 
 // podNamed returns a placeholder-resolving command: "<pod:prefix>" is
 // replaced with the first Pod whose name starts with prefix.
 func run(t *testing.T, cl *sim.Cluster, steps []step) {
 	t.Helper()
 	for _, s := range steps {
+		if s.settle {
+			cl.Settle()
+			continue
+		}
 		if s.file != "" {
 			if err := cl.SaveFile(s.file, s.contents); err != nil {
 				t.Fatal(err)
@@ -134,7 +141,139 @@ var exerciseSolutions = map[string]map[string][]step{
 	"config-troubleshooting": {
 		"fix-missing-cm": {c("kubectl create configmap api-config --from-literal=APP_MODE=production")},
 	},
+	"ephemeral-storage": {
+		"write-ephemeral": {c("kubectl apply -f scratch-pod.yaml")},
+	},
+	"persistent-volume-claims": {
+		"create-claim": {c("kubectl apply -f data-pvc.yaml")},
+		"use-claim":    {c("kubectl apply -f writer-pod.yaml")},
+		"survive-replacement": {
+			c(`kubectl exec writer -- sh -c "echo hello > /data/hello.txt"`),
+			c("kubectl delete pod writer"),
+			c("kubectl apply -f writer-pod.yaml"),
+		},
+	},
+	"storage-classes": {
+		"static-binding": {c("kubectl apply -f manual-pv.yaml"), c("kubectl apply -f manual-claim.yaml")},
+		"reclaim":        {c("kubectl delete pvc manual-claim")},
+	},
+	"statefulsets": {
+		"create-sts": {c("kubectl apply -f web.yaml"), c("kubectl rollout status statefulset/web")},
+		"stable-identity": {
+			c(`kubectl exec web-1 -- sh -c "echo i-am-web-1 > /usr/share/nginx/html/index.html"`),
+			c("kubectl delete pod web-1"),
+		},
+		"stable-dns": {c("kubectl run client --image=busybox -- sleep 3600")},
+	},
 }
+
+const notesManifest = `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: notes-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: notes
+spec:
+  containers:
+    - name: app
+      image: nginx
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: notes-data
+`
+
+const fixedCache = `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cache-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cache
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cache
+  template:
+    metadata:
+      labels:
+        app: cache
+    spec:
+      containers:
+        - name: redis
+          image: redis:7
+          ports:
+            - containerPort: 6379
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: cache-data
+`
+
+const redisStatefulSet = `apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+spec:
+  clusterIP: None
+  selector:
+    app: redis
+  ports:
+    - port: 6379
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis
+spec:
+  serviceName: redis
+  replicas: 3
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi
+`
 
 var challengeSolutions = map[string][]step{
 	"create-web-pod": {c("kubectl run web --image=nginx --port=80")},
@@ -161,6 +300,16 @@ var challengeSolutions = map[string][]step{
 		c("kubectl create secret generic db-secret --from-literal=POSTGRES_PASSWORD=change-me"),
 		c("kubectl set env deployment/db --from=secret/db-secret"),
 	},
+	"persist-notes": {
+		{file: "notes.yaml", contents: notesManifest},
+		settle(),
+		c(`kubectl exec notes -- sh -c "echo kubernetes > /data/notes.txt"`),
+	},
+	"fix-pending-cache": {
+		c("kubectl delete pvc cache-data"),
+		{file: "cache.yaml", contents: fixedCache},
+	},
+	"redis-statefulset": {{file: "redis.yaml", contents: redisStatefulSet}},
 }
 
 func allPassed(rs []challenge.CheckResult) (bool, string) {

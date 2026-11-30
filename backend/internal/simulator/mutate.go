@@ -333,6 +333,16 @@ func (c *Cluster) cmdCreate(a *Args) (string, error) {
 		}
 		s := c.newService(ns, name, typ, map[string]string{"app": name}, port, target, "TCP")
 		s.Metadata.Labels = map[string]string{"app": name}
+		switch ip := a.Get("clusterip"); ip {
+		case "":
+		case "None":
+			if typ != "ClusterIP" {
+				return "", errf("error: --clusterip=None (a headless Service) requires 'create service clusterip'")
+			}
+			s.Spec.ClusterIP = "None"
+		default:
+			return "", errf("error: the simulator assigns cluster IPs itself; only --clusterip=None (headless) is supported")
+		}
 		if dry {
 			return emit(a, c.ServiceManifest(s), "service/"+name, "created", true)
 		}
@@ -426,7 +436,7 @@ func (c *Cluster) cmdDelete(a *Args) (string, error) {
 		}
 		types := []string{res}
 		if res == "all" {
-			types = []string{"deployments", "replicasets", "services", "pods"}
+			types = []string{"deployments", "replicasets", "statefulsets", "services", "pods"}
 		}
 		lines := []string{}
 		for _, t := range types {
@@ -494,6 +504,22 @@ func (c *Cluster) namesOf(res, ns string) []string {
 		for _, s := range c.SecretsIn(ns) {
 			out = append(out, s.Metadata.Name)
 		}
+	case "statefulsets":
+		for _, s := range c.StatefulSetsIn(ns) {
+			out = append(out, s.Metadata.Name)
+		}
+	case "persistentvolumeclaims":
+		for _, s := range c.PVCsIn(ns) {
+			out = append(out, s.Metadata.Name)
+		}
+	case "persistentvolumes":
+		for _, s := range c.PVList() {
+			out = append(out, s.Metadata.Name)
+		}
+	case "storageclasses":
+		for _, s := range c.StorageClassList() {
+			out = append(out, s.Metadata.Name)
+		}
 	}
 	return out
 }
@@ -534,6 +560,22 @@ func (c *Cluster) metaOf(res, ns, name string) *ObjectMeta {
 	case "namespaces":
 		if n := c.Namespaces[name]; n != nil {
 			return &n.Metadata
+		}
+	case "statefulsets":
+		if s := c.StatefulSet(ns, name); s != nil {
+			return &s.Metadata
+		}
+	case "persistentvolumeclaims":
+		if s := c.PVC(ns, name); s != nil {
+			return &s.Metadata
+		}
+	case "persistentvolumes":
+		if s := c.PV(name); s != nil {
+			return &s.Metadata
+		}
+	case "storageclasses":
+		if s := c.StorageClass(name); s != nil {
+			return &s.Metadata
 		}
 	}
 	return nil
@@ -579,6 +621,25 @@ func (c *Cluster) deleteOne(res, ns, name string) (string, error) {
 			return "", notFound(res, name)
 		}
 		delete(c.Secrets, key(ns, name))
+	case "statefulsets":
+		s := c.StatefulSet(ns, name)
+		if s == nil {
+			return "", notFound(res, name)
+		}
+		c.deleteStatefulSet(s)
+	case "persistentvolumeclaims":
+		if err := c.deleteClaim(ns, name); err != nil {
+			return "", err
+		}
+	case "persistentvolumes":
+		if err := c.deleteVolume(name); err != nil {
+			return "", err
+		}
+	case "storageclasses":
+		if c.StorageClass(name) == nil {
+			return "", notFound(res, name)
+		}
+		delete(c.StorageClasses, name)
 	case "namespaces":
 		if !c.namespaceExists(name) {
 			return "", notFound(res, name)
@@ -615,6 +676,16 @@ func (c *Cluster) deleteOne(res, ns, name string) (string, error) {
 		for k, v := range c.Secrets {
 			if v.Metadata.Namespace == name {
 				delete(c.Secrets, k)
+			}
+		}
+		for k, v := range c.StatefulSets {
+			if v.Metadata.Namespace == name {
+				delete(c.StatefulSets, k)
+			}
+		}
+		for k, v := range c.PersistentVolumeClaims {
+			if v.Metadata.Namespace == name {
+				delete(c.PersistentVolumeClaims, k)
 			}
 		}
 		delete(c.Namespaces, name)
@@ -675,8 +746,14 @@ func (c *Cluster) cmdScale(a *Args) (string, error) {
 				return "", notFound(res, name)
 			}
 			rs.Spec.Replicas = n // a Deployment-owned RS will be scaled back by its controller
+		case "statefulsets":
+			s := c.StatefulSet(ns, name)
+			if s == nil {
+				return "", notFound(res, name)
+			}
+			s.Spec.Replicas = n
 		default:
-			return "", errf("error: cannot scale %s; scalable resources are deployments and replicasets", res)
+			return "", errf("error: cannot scale %s; scalable resources are deployments, replicasets and statefulsets", res)
 		}
 		lines = append(lines, resourceRef(res, name)+" scaled")
 	}
@@ -991,6 +1068,17 @@ func (c *Cluster) cmdRollout(a *Args) (string, error) {
 		return "", errf("error: usage: kubectl rollout status|history|undo|restart deployment/NAME")
 	}
 	sub := a.Pos[0]
+	if res, names, err := splitTypeName(a.Pos[1:]); err == nil && res == "statefulsets" {
+		if len(names) == 0 {
+			return "", errf("error: you must specify a statefulset name, e.g. statefulset/web")
+		}
+		ns, _ := c.nsFromArgs(a)
+		s := c.StatefulSet(ns, names[0])
+		if s == nil {
+			return "", notFound(res, names[0])
+		}
+		return c.rolloutStatefulSet(sub, s)
+	}
 	d, _, err := c.targetDeployment(a, a.Pos[1:])
 	if err != nil {
 		return "", err
